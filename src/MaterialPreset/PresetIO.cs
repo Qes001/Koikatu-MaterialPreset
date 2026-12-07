@@ -99,6 +99,48 @@ namespace KK_MaterialPreset
             return applied;
         }
 
+        // ---------------- 贴图打包 ----------------
+
+        /// <summary>把材质上的贴图导出成 png，返回成功张数；preset.TextureFiles 记录属性 → 包内路径</summary>
+        public static int CaptureTextures(Material material, PresetData preset, Dictionary<string, byte[]> files)
+        {
+            if (material == null || preset == null || files == null) return 0;
+
+            int count = 0;
+            List<MaterialEditorBridge.PropInfo> props = MaterialEditorBridge.GetProperties(preset.ShaderName);
+            for (int i = 0; i < props.Count; i++)
+            {
+                MaterialEditorBridge.PropInfo prop = props[i];
+                if (prop.Type != "Texture") continue;
+
+                string actual = MaterialEditorBridge.ResolveName(material, prop.Name);
+                if (actual == null || preset.TextureFiles.ContainsKey(actual)) continue;
+
+                Texture texture = material.GetTexture(actual);
+                if (texture == null) continue;
+
+                string error;
+                byte[] png = TexturePacker.Encode(texture, out error);
+                if (png == null)
+                {
+                    if (MaterialPresetPlugin.Log != null)
+                        MaterialPresetPlugin.Log.LogWarning("导出贴图失败 " + actual + ": " + error);
+                    continue;
+                }
+
+                string entry = "textures/" + SafeFileName(prop.Name) + "_" + count + ".png";
+                files[entry] = png;
+                preset.TextureFiles[actual] = entry;
+                count++;
+            }
+            return count;
+        }
+
+        public static string BuildPackageName(PresetData preset)
+        {
+            return BuildFileName(preset, "zip");
+        }
+
         // ---------------- 导出 ----------------
 
         public static string BuildFileName(PresetData preset, string extension)
@@ -118,7 +160,7 @@ namespace KK_MaterialPreset
             return sb.ToString() + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss", Inv) + "." + extension;
         }
 
-        public static void WriteJson(PresetData preset, string path)
+        public static string BuildJson(PresetData preset)
         {
             StringBuilder sb = new StringBuilder(2048);
             sb.Append("{\n");
@@ -140,10 +182,20 @@ namespace KK_MaterialPreset
 
             sb.Append("  \"textures\": {");
             AppendVectorDict(sb, preset.TextureUV, "    ");
+            sb.Append("\n  },\n");
+
+            // 导出包里的贴图路径（普通 json 为空表）
+            sb.Append("  \"textureFiles\": {");
+            AppendStringDict(sb, preset.TextureFiles, "    ");
             sb.Append("\n  }\n");
 
             sb.Append("}\n");
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            return sb.ToString();
+        }
+
+        public static void WriteJson(PresetData preset, string path)
+        {
+            File.WriteAllText(path, BuildJson(preset), new UTF8Encoding(false));
         }
 
         public static void WriteTxt(PresetData preset, string path)
@@ -190,13 +242,23 @@ namespace KK_MaterialPreset
 
         public static PresetData Read(string path)
         {
+            if (string.Equals(Path.GetExtension(path), ".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                byte[] data;
+                if (!ZipStore.TryReadEntry(path, "preset.json", out data))
+                    throw new FormatException("包里没有 preset.json");
+                return ParseJson(Encoding.UTF8.GetString(data));
+            }
+
             string text = File.ReadAllText(path, Encoding.UTF8);
-            if (text.TrimStart().StartsWith("{")) return ReadJson(text);
+            if (text.TrimStart().StartsWith("{")) return ParseJson(text);
             return ReadTxt(text);
         }
 
-        static PresetData ReadJson(string text)
+        public static PresetData ParseJson(string text)
         {
+            // 别人用记事本 / 压缩工具改过的包可能带 BOM
+            if (!string.IsNullOrEmpty(text) && text[0] == '\uFEFF') text = text.Substring(1);
             Dictionary<string, object> root = MiniJson.Parse(text) as Dictionary<string, object>;
             if (root == null) throw new FormatException("文件不是有效的 JSON 对象");
 
@@ -238,6 +300,16 @@ namespace KK_MaterialPreset
                         MiniJson.ToFloat(arr[0]), MiniJson.ToFloat(arr[1]),
                         arr.Count > 2 ? MiniJson.ToFloat(arr[2]) : 0f,
                         arr.Count > 3 ? MiniJson.ToFloat(arr[3]) : 0f);
+                }
+            }
+
+            Dictionary<string, object> textureFiles = GetDict(root, "textureFiles");
+            if (textureFiles != null)
+            {
+                foreach (KeyValuePair<string, object> kv in textureFiles)
+                {
+                    string file = kv.Value as string;
+                    if (!string.IsNullOrEmpty(file)) preset.TextureFiles[kv.Key] = file;
                 }
             }
             return preset;
@@ -318,7 +390,7 @@ namespace KK_MaterialPreset
             for (int i = 0; i < paths.Length; i++)
             {
                 string ext = Path.GetExtension(paths[i]).ToLowerInvariant();
-                if (ext != ".json" && ext != ".txt") continue;
+                if (ext != ".json" && ext != ".txt" && ext != ".zip") continue;
 
                 FileInfo info = new FileInfo(paths[i]);
                 PresetFile file = new PresetFile();
@@ -389,6 +461,31 @@ namespace KK_MaterialPreset
                   .Append(MiniJson.Number(v.z)).Append(", ").Append(MiniJson.Number(v.w)).Append(']');
                 first = false;
             }
+        }
+
+        static void AppendStringDict(StringBuilder sb, Dictionary<string, string> dict, string indent)
+        {
+            bool first = true;
+            foreach (KeyValuePair<string, string> kv in Sorted(dict))
+            {
+                sb.Append(first ? "\n" : ",\n").Append(indent)
+                  .Append('"').Append(MiniJson.Escape(kv.Key)).Append("\": \"")
+                  .Append(MiniJson.Escape(kv.Value)).Append('"');
+                first = false;
+            }
+        }
+
+        static string SafeFileName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "texture";
+            StringBuilder sb = new StringBuilder(name.Length);
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+                sb.Append(ok ? c : '_');
+            }
+            return sb.Length > 40 ? sb.ToString(0, 40) : sb.ToString();
         }
 
         static string GetString(Dictionary<string, object> dict, string key)

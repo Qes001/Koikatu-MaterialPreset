@@ -55,6 +55,7 @@ namespace KK_MaterialPreset
         static FieldInfo _fiLoadedShaders;
         static MethodInfo _miSetFloat;
         static MethodInfo _miSetColor;
+        static MethodInfo _miSetTexture;
         static MethodInfo _miSetTextureScale;
         static MethodInfo _miSetTextureOffset;
         static MethodInfo _miSetShader;
@@ -335,6 +336,8 @@ namespace KK_MaterialPreset
                 typeof(object), typeof(Material), typeof(string), typeof(float), typeof(GameObject));
             _miSetColor = FindMethod(writeType, "SetMaterialColorProperty",
                 typeof(object), typeof(Material), typeof(string), typeof(Color), typeof(GameObject));
+            _miSetTexture = FindMethod(writeType, "SetMaterialTexture",
+                typeof(object), typeof(Material), typeof(string), typeof(string), typeof(GameObject));
             _miSetTextureScale = FindMethod(writeType, "SetMaterialTextureScale",
                 typeof(object), typeof(Material), typeof(string), typeof(Vector2), typeof(GameObject));
             _miSetTextureOffset = FindMethod(writeType, "SetMaterialTextureOffset",
@@ -480,6 +483,14 @@ namespace KK_MaterialPreset
             if (actual == null) return false;
             material.SetColor(actual, value);
             return true;
+        }
+
+        /// <summary>走 Material Editor 的贴图导入接口（会把图存进 UserData 并记进角色卡数据）</summary>
+        public static bool ApplyTexture(Material material, string propName, string filePath)
+        {
+            if (material == null || string.IsNullOrEmpty(filePath)) return false;
+            if (!HasContext) return false;
+            return TryInvoke(_miSetTexture, CurrentData, material, StripPrefix(propName), filePath, CurrentGameObject);
         }
 
         public static bool ApplyTextureScale(Material material, string propName, Vector2 scale, Vector2 offset)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
@@ -21,7 +22,7 @@ namespace KK_MaterialPreset
     {
         public const string Guid = "com.dowond.kk.materialpreset";
         public const string DisplayName = "Material Preset";
-        public const string Version = "0.2.5";
+        public const string Version = "0.3.0";
         public const string MaterialEditorGuid = "com.deathweasel.bepinex.materialeditor";
 
         const float WindowWidth = 436f;
@@ -50,8 +51,8 @@ namespace KK_MaterialPreset
         Harmony _harmony;
 
         Rect _rect = new Rect(60f, 40f, WindowWidth, WindowHeight);
-        Rect _noteRect = new Rect(200f, 180f, 436f, 260f);
-        Rect _helpRect = new Rect(160f, 80f, 436f, 560f);
+        Rect _noteRect = new Rect(200f, 180f, 436f, 300f);
+        Rect _helpRect = new Rect(160f, 80f, 436f, 600f);
 
         GUIStyle _windowStyle;
         GUIStyle _titleStyle;
@@ -239,10 +240,14 @@ namespace KK_MaterialPreset
             Material material = MaterialEditorBridge.Ready ? MaterialEditorBridge.SelectedMaterial : null;
             string shaderName = "";
             int propCount = 0;
+            int textureCount = 0;
             if (material != null)
             {
                 shaderName = material.shader != null ? material.shader.name : "<无着色器>";
-                propCount = MaterialEditorBridge.GetProperties(shaderName).Count;
+                List<MaterialEditorBridge.PropInfo> props = MaterialEditorBridge.GetProperties(shaderName);
+                propCount = props.Count;
+                for (int i = 0; i < props.Count; i++)
+                    if (props[i].Type == "Texture") textureCount++;
             }
 
             float bodyTop = TitleHeight + Pad;
@@ -304,7 +309,7 @@ namespace KK_MaterialPreset
             {
                 GUILayout.Label("材质：" + material.name, _labelClipStyle);
                 GUILayout.Label("着色器：" + shaderName, _labelClipStyle);
-                GUILayout.Label("可导出参数：" + propCount + " 项（贴图不导出，只带 UV 缩放/偏移）", _labelStyle);
+                GUILayout.Label("可导出参数：" + propCount + " 项，贴图 " + textureCount + " 张（导出包能连贴图一起打包）", _labelStyle);
             }
             GUILayout.EndVertical();
 
@@ -318,7 +323,7 @@ namespace KK_MaterialPreset
             {
                 _noteText = "";
                 _noteOpen = true;
-                _noteRect = new Rect(Screen.width * 0.5f - 218f, Screen.height * 0.5f - 130f, 436f, 260f);
+                _noteRect = new Rect(Screen.width * 0.5f - 218f, Screen.height * 0.5f - 150f, 436f, 300f);
             }
             GUI.enabled = wasEnabled;
             if (GUILayout.Button("刷新列表", _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true))) RefreshFiles();
@@ -326,7 +331,7 @@ namespace KK_MaterialPreset
             if (GUILayout.Button("帮助", _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true)))
             {
                 _helpOpen = !_helpOpen;
-                _helpRect = new Rect(Screen.width * 0.5f - 218f, Screen.height * 0.5f - 280f, 436f, 560f);
+                _helpRect = new Rect(Screen.width * 0.5f - 218f, Screen.height * 0.5f - 300f, 436f, 600f);
             }
             GUILayout.EndHorizontal();
 
@@ -355,7 +360,8 @@ namespace KK_MaterialPreset
             GUILayout.Label("导 出", _groupTitleStyle);
             GUILayout.Label("1. 在 Material Editor 面板里点开要分享的材质", _labelStyle);
             GUILayout.Label("2. 点「导出…」，在弹出的窗口里写备注（可以不写）", _labelStyle);
-            GUILayout.Label("3. 选「导出 JSON」或「导出 TXT」", _labelStyle);
+            GUILayout.Label("3. 想连贴图一起给：选「导出包（参数 + 贴图）」", _labelStyle);
+            GUILayout.Label("   只要参数：选「导出 JSON」或「导出 TXT」", _labelStyle);
             GUILayout.Label("4. 文件写到 UserData/MaterialPreset/", _labelStyle);
             GUILayout.EndVertical();
 
@@ -367,13 +373,15 @@ namespace KK_MaterialPreset
             GUILayout.Label("2. 回到本窗口点「刷新列表」", _labelStyle);
             GUILayout.Label("3. 在 Material Editor 里选中目标材质", _labelStyle);
             GUILayout.Label("4. 在列表里点对应的「导入」", _labelStyle);
+            GUILayout.Label("   zip 包会连贴图一起写回，不需要对方另发图", _labelStyle);
             GUILayout.EndVertical();
 
             GUILayout.Space(6f);
 
             GUILayout.BeginVertical(_boxStyle);
             GUILayout.Label("注 意", _groupTitleStyle);
-            GUILayout.Label("· 只导出数值参数，贴图不导出，对方需要同一套贴图（同一个 zipmod）", _labelStyle);
+            GUILayout.Label("· json / txt 只带数值参数和 UV，贴图要靠对方自己的 zipmod", _labelStyle);
+            GUILayout.Label("· 「导出包」会把贴图一起打包成 zip，对方导入就能整套复制", _labelStyle);
             GUILayout.Label("· 着色器不同时，会先自动切换着色器再写参数", _labelStyle);
             GUILayout.Label("· 没有 Material Editor 面板定义的着色器导不出参数", _labelStyle);
             GUILayout.Label("· 只能拖标题栏；鼠标压在窗口上时不会带动下面的模型 / 视角", _labelStyle);
@@ -408,6 +416,14 @@ namespace KK_MaterialPreset
             GUILayout.EndVertical();
 
             GUILayout.FlexibleSpace();
+
+            GUILayout.BeginHorizontal();
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("导出包（参数 + 贴图）", _buttonStyle, GUILayout.Width(190f), GUILayout.Height(28f))) ExportPackage();
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
 
             GUILayout.BeginHorizontal();
             GUILayout.FlexibleSpace();
@@ -459,8 +475,68 @@ namespace KK_MaterialPreset
             }
         }
 
+        /// <summary>参数 + 贴图一起打包成 zip，对方导入后整套效果都能复制过去</summary>
+        void ExportPackage()
+        {
+            Material material = MaterialEditorBridge.SelectedMaterial;
+            if (material == null)
+            {
+                SetStatus("没有选中的材质");
+                _noteOpen = false;
+                return;
+            }
+
+            try
+            {
+                PresetData preset = PresetIO.Capture(material);
+                preset.Note = (_noteText ?? "").Trim();
+
+                Dictionary<string, byte[]> textures = new Dictionary<string, byte[]>();
+                int textureCount = PresetIO.CaptureTextures(material, preset, textures);
+
+                if (preset.Count == 0 && textureCount == 0)
+                {
+                    SetStatus("这个材质没有可导出的参数或贴图");
+                    _noteOpen = false;
+                    return;
+                }
+
+                Dictionary<string, byte[]> entries = new Dictionary<string, byte[]>();
+                entries["preset.json"] = Encoding.UTF8.GetBytes(PresetIO.BuildJson(preset));
+                entries["readme.txt"] = Encoding.UTF8.GetBytes(
+                    "材质参数预设包\r\n" +
+                    "shader: " + preset.ShaderName + "\r\n" +
+                    "material: " + preset.MaterialName + "\r\n" +
+                    "note: " + preset.Note + "\r\n" +
+                    "\r\npreset.json 是参数，textures/ 里是贴图。\r\n" +
+                    "导入方法：把包放进 UserData/MaterialPreset/，在 Material Editor 里选中目标材质，点本插件的「导入」。\r\n");
+                foreach (KeyValuePair<string, byte[]> kv in textures) entries[kv.Key] = kv.Value;
+
+                string folder = Folder;
+                Directory.CreateDirectory(folder);
+                string path = Path.Combine(folder, PresetIO.BuildPackageName(preset));
+                ZipStore.Write(path, entries);
+
+                SetStatus("已导出 " + Path.GetFileName(path) + "（" + preset.Count + " 项参数 + " + textureCount + " 张贴图）");
+                _noteOpen = false;
+                RefreshFiles();
+                Log.LogInfo("export package -> " + path);
+            }
+            catch (Exception e)
+            {
+                SetStatus("导出失败：" + e.Message);
+                Log.LogError(e);
+            }
+        }
+
         void ImportFile(PresetFile file)
         {
+            if (string.Equals(Path.GetExtension(file.Path), ".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                ImportPackage(file);
+                return;
+            }
+
             Material material = MaterialEditorBridge.SelectedMaterial;
             if (material == null)
             {
@@ -482,6 +558,83 @@ namespace KK_MaterialPreset
                 SetStatus("导入失败：" + e.Message);
                 Log.LogError(e);
             }
+        }
+
+        /// <summary>导入 zip 包：先套参数，再把贴图写进材质（尽量走 Material Editor，能随角色卡保存）</summary>
+        void ImportPackage(PresetFile file)
+        {
+            Material material = MaterialEditorBridge.SelectedMaterial;
+            if (material == null)
+            {
+                SetStatus("先在 Material Editor 里选中要导入的材质");
+                return;
+            }
+
+            string tempDir = null;
+            try
+            {
+                Dictionary<string, byte[]> entries = ZipStore.ReadAll(file.Path);
+                byte[] jsonData;
+                if (!entries.TryGetValue("preset.json", out jsonData) || jsonData == null)
+                {
+                    SetStatus("包里没有 preset.json");
+                    return;
+                }
+
+                PresetData preset = PresetIO.ParseJson(Encoding.UTF8.GetString(jsonData));
+                string message;
+                int applied = PresetIO.Apply(preset, material, out message);
+
+                int textures = 0;
+                if (preset.TextureFiles.Count > 0)
+                {
+                    tempDir = Path.Combine(Path.GetTempPath(), "KK_MaterialPreset_" + System.Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(tempDir);
+
+                    foreach (KeyValuePair<string, string> kv in preset.TextureFiles)
+                    {
+                        byte[] data;
+                        if (!entries.TryGetValue(kv.Value, out data) || data == null) continue;
+
+                        string path = Path.Combine(tempDir, Path.GetFileName(kv.Value));
+                        File.WriteAllBytes(path, data);
+
+                        if (MaterialEditorBridge.ApplyTexture(material, kv.Key, path)) textures++;
+                        else if (ApplyTextureDirect(material, kv.Key, data)) textures++;
+                    }
+                }
+
+                SetStatus("已导入 " + file.Name + "：" + applied + " 项参数" +
+                          (textures > 0 ? " + " + textures + " 张贴图" : "") +
+                          (string.IsNullOrEmpty(message) ? "" : "（" + message + "）"));
+                Log.LogInfo("import package -> " + file.Path + " (" + applied + " props, " + textures + " textures)");
+            }
+            catch (Exception e)
+            {
+                SetStatus("导入失败：" + e.Message);
+                Log.LogError(e);
+            }
+            finally
+            {
+                if (tempDir != null)
+                {
+                    try { Directory.Delete(tempDir, true); }
+                    catch (Exception) { }
+                }
+            }
+        }
+
+        /// <summary>拿不到 Material Editor 写回接口时，直接把贴图塞进材质（立刻可见，但不进角色卡数据）</summary>
+        static bool ApplyTextureDirect(Material material, string propName, byte[] png)
+        {
+            string actual = MaterialEditorBridge.ResolveName(material, propName);
+            if (actual == null) return false;
+
+            Texture2D texture = TexturePacker.Decode(png, propName);
+            if (texture == null) return false;
+
+            material.SetTexture(actual, texture);
+            return true;
         }
 
         void DeleteFile(PresetFile file)

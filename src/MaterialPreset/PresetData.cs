@@ -10,7 +10,8 @@ namespace KK_MaterialPreset
     internal class PresetData
     {
         public const string FormatTag = "KK_MaterialPreset";
-        public const int CurrentVersion = 1;
+        /// <summary>2 起支持 textureFiles（导出包里带贴图）；读的时候 1 也照旧能认</summary>
+        public const int CurrentVersion = 2;
 
         public string ShaderName = "";
         public string MaterialName = "";
@@ -20,10 +21,13 @@ namespace KK_MaterialPreset
 
         public readonly Dictionary<string, float> Floats = new Dictionary<string, float>();
         public readonly Dictionary<string, Color> Colors = new Dictionary<string, Color>();
-        /// <summary>贴图属性的 UV：xy = scale，zw = offset（只存 _ST，不存贴图）</summary>
+        /// <summary>贴图属性的 UV：xy = scale，zw = offset</summary>
         public readonly Dictionary<string, Vector4> TextureUV = new Dictionary<string, Vector4>();
+        /// <summary>贴图属性 → 包内 png 路径（只有 .zip 导出包才有，普通 json / txt 为空）</summary>
+        public readonly Dictionary<string, string> TextureFiles = new Dictionary<string, string>();
 
         public int Count { get { return Floats.Count + Colors.Count + TextureUV.Count; } }
+        public int TextureCount { get { return TextureFiles.Count; } }
     }
 
     /// <summary>写 JSON / 读 JSON 用的小工具（只处理本插件自己产出的结构）</summary>

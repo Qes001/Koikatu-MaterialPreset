@@ -9,8 +9,9 @@
 
 - 跟随 Material Editor 面板**当前选中的材质**，不需要自己再选一遍
 - 导出时弹出小窗口写**备注**（可留空），备注会一起写进文件
-- 两种格式：
-  - `json` — 完整、给程序读
+- 三种导出：
+  - `zip` 包 — **参数 + 贴图一起打包**，对方导入后整套效果直接复制，不需要同一套 zipmod
+  - `json` — 完整、给程序读（只带参数）
   - `txt` — 一段 `键 = 值`，可以直接记事本改
 - 文件列表一键**导入**到当前材质、**删除**、**打开文件夹**
 - 窗口里的「帮助 / 用法」按钮写着完整步骤（导出按钮不可用时也会直接说明原因）
@@ -29,9 +30,11 @@
 
 1. 在 Maker / Studio 里打开 Material Editor，点开要分享的那个材质
 2. `Ctrl + F9`，窗口顶部会显示材质名和着色器名
-3. 点「导出…」→ 填备注（可空）→ 点「导出 JSON」或「导出 TXT」
+3. 点「导出…」→ 填备注（可空）→ 选导出方式：
+   - 「导出包（参数 + 贴图）」：连贴图一起打成 `.zip`，对方不用有同一套 zipmod
+   - 「导出 JSON」/「导出 TXT」：只带参数
 4. 把 `UserData/MaterialPreset/` 里的文件发给对方
-5. 对方把它放进自己的同名目录，打开 Material Editor 选中目标材质，点「刷新列表」→「导入」
+5. 对方把它放进自己的同名目录，打开 Material Editor 选中目标材质，点「刷新列表」→「导入」（zip 包会连贴图一起写回）
 
 ## 文件格式
 
@@ -40,7 +43,7 @@
 ```json
 {
   "format": "KK_MaterialPreset",
-  "version": 1,
+  "version": 2,
   "shader": "StockingsPBR",
   "material": "cf_m_panst_02",
   "renderQueue": 3000,
@@ -48,14 +51,15 @@
   "created": "2026-12-07 21:30:00",
   "floats": { "_Alpha": 0.35, "_Solidness": 0.35 },
   "colors": { "_Color": [0.2, 0.2, 0.22, 1] },
-  "textures": { "_MainTex": [1, 1, 0, 0] }
+  "textures": { "_MainTex": [1, 1, 0, 0] },
+  "textureFiles": { "_MainTex": "textures/MainTex_0.png" }
 }
 ```
 
 `txt`：
 
 ```
-# KK_MaterialPreset v1
+# KK_MaterialPreset v2
 # shader: StockingsPBR
 # material: cf_m_panst_02
 # note: 黑丝 0.35 薄款
@@ -73,17 +77,30 @@ _MainTex = 1, 1, 0, 0
 
 `textures` 里的四个数是 `scaleX, scaleY, offsetX, offsetY`，只是 UV 参数，不含贴图。
 
+`.zip` 导出包的内部结构：
+
+```
+preset.json          # 和上面的 json 一样，含 textureFiles
+textures/
+  MainTex_0.png      # 贴图 PNG，按“属性名_序号”命名
+readme.txt           # 包里写了 shader / material / 备注
+```
+
+`preset.json` 里的 `"textureFiles": { "_MainTex": "textures/MainTex_0.png" }` 指明哪张贴图对应哪个属性；导入时按这个映射写回。包是标准 zip（store 模式，不压缩），资源管理器 / 7-Zip 都能直接解开看。
+
 ## 常见问题
 
 - **拖窗口会带着下面的人 / 视角一起动**：0.1.2 起用 Harmony 把 `UnityEngine.Input` 的 `mousePosition` / `GetMouseButton*` / `GetAxis*` / `mouseScrollDelta` 在「鼠标压在窗口上或正在拖标题栏」时冻结掉。捏人界面和 Studio 旋转模型是直接读 `Input` 的，光屏蔽 `EventSystem` 不够（0.1.1 的做法无效）。窗口只能拖标题栏，鼠标移出窗口立刻恢复。
 - **点「打开文件夹」没打开导出目录**：0.1.1 起改成让 shell 直接打开 `UserData/MaterialPreset/`（之前 `explorer.exe` 的引号参数在 Mono 下会被二次转义）。窗口里显示的「导出目录」就是实际导出位置。
 - **「导出…」按钮是灰的**：说明 Material Editor 里还没有选中材质。窗口会直说这一点，点「帮助 / 用法」能看到完整步骤。
+- **导入 zip 后贴图没进角色卡**：说明当前拿不到 Material Editor 的贴图导入接口，插件退化成直接改材质（画面立刻变，但存档里不记）。`output_log.txt` 里 `import package ... textures` 的数字就是实际写回的贴图数。
 - **换了 Material Editor 5.0（RX22 等整合包）**：5.0 把选中材质从 `MaterialEditorUI.SelectedMaterial` 静态字段挪到了 `MaterialEditorUI.Session.SelectedMaterials`，写回接口也从 UI 搬到 `MaterialEditService`。0.2.5 起三套内部结构都能识别，同一份 DLL 可以通吃 3.5 / 3.7 / 5.0。
 - **KKS 版（`KKS_MaterialEditor.dll` 3.7）**：程序集名和 KK 不同，选中材质在静态 `SelectedMaterials` 列表里，真正实现写回的是 `MEMaker` / `MEStudio`（BepInEx 插件，按进程加载），UI 实例从 BepInEx `Chainloader.PluginInfos` 取。DLL 不需要单独编一份，直接放进 KKS 的 `BepInEx/plugins/` 即可。
 
 ## 已知限制
 
-- **贴图不导出**：文件里没有图片，导入后目标材质仍使用它自己的贴图。想要的“整体效果”需要对方也有同一套贴图（比如同一个 zipmod）。
+- **json / txt 不带贴图**：只含参数，导入后目标材质仍用它自己的贴图；要整套复制请用「导出包（参数 + 贴图）」。
+- **包里的贴图是 PNG 重采样**：原图不可读时会先 Blit 到 RenderTexture 再导出，颜色和透明通道按 PNG 存；Cubemap 和其它非 2D 贴图不导出。
 - 参数列表来自 Material Editor 的 shader 面板定义（zipmod 的 `manifest.xml`）。**没有面板定义的自定义着色器导不出参数**。
 - 导入尽量走 Material Editor 自己的写入接口（这样参数能随角色卡保存）；如果那个接口在当前版本不可用，会退化成直接改材质，**能立刻看到效果但不进角色卡数据**，需要再在面板里手动确认一次。
 - 只处理数值参数（float / color / 贴图 UV），不处理渲染器开关、材质复制等其它 Material Editor 功能。
