@@ -1,0 +1,701 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using BepInEx;
+using BepInEx.Configuration;
+using BepInEx.Logging;
+using HarmonyLib;
+using UnityEngine;
+
+namespace KK_MaterialPreset
+{
+    /// <summary>
+    /// 从 Material Editor 当前选中的材质导出 / 导入参数（json 或 txt，不含贴图本体），
+    /// 文件写在游戏根目录 UserData/ 下，方便跨游戏、跨存档分享。
+    /// 窗口样式和布局规范对齐 HotReload。
+    /// </summary>
+    [BepInPlugin(Guid, DisplayName, Version)]
+    [BepInDependency(MaterialEditorGuid, BepInDependency.DependencyFlags.SoftDependency)]
+    public class MaterialPresetPlugin : BaseUnityPlugin
+    {
+        public const string Guid = "com.dowond.kk.materialpreset";
+        public const string DisplayName = "Material Preset";
+        public const string Version = "0.2.5";
+        public const string MaterialEditorGuid = "com.deathweasel.bepinex.materialeditor";
+
+        const float WindowWidth = 436f;
+        const float WindowHeight = 640f;
+        const float TitleHeight = 26f;
+        const float Pad = 8f;
+
+        internal static MaterialPresetPlugin Instance;
+        internal static ManualLogSource Log;
+
+        static ConfigEntry<KeyboardShortcut> _hotkey;
+        static ConfigEntry<string> _subFolder;
+
+        bool _visible;
+        bool _collapsed;
+        bool _noteOpen;
+        bool _helpOpen;
+        bool _dragging;
+        float _pendingHeight;
+        string _noteText = "";
+        string _status = "";
+        float _statusUntil;
+        Vector2 _scroll;
+        List<PresetFile> _files;
+        Font _font;
+        Harmony _harmony;
+
+        Rect _rect = new Rect(60f, 40f, WindowWidth, WindowHeight);
+        Rect _noteRect = new Rect(200f, 180f, 436f, 260f);
+        Rect _helpRect = new Rect(160f, 80f, 436f, 560f);
+
+        GUIStyle _windowStyle;
+        GUIStyle _titleStyle;
+        GUIStyle _boxStyle;
+        GUIStyle _smallStyle;
+        GUIStyle _buttonStyle;
+        GUIStyle _groupTitleStyle;
+        GUIStyle _labelStyle;
+        GUIStyle _labelClipStyle;
+        GUIStyle _hintStyle;
+        GUIStyle _scrollStyle;
+        GUIStyle _textAreaStyle;
+        Texture2D _texWindow;
+        Texture2D _texTitleBg;
+        Texture2D _texBox;
+        Texture2D _texButton;
+        Texture2D _texButtonHover;
+        Texture2D _texButtonActive;
+        Texture2D _texField;
+
+        string Folder
+        {
+            get
+            {
+                string gameRoot = Path.GetDirectoryName(Application.dataPath);
+                return Path.Combine(Path.Combine(gameRoot, "UserData"), _subFolder.Value);
+            }
+        }
+
+        void Awake()
+        {
+            Instance = this;
+            Log = Logger;
+            _hotkey = Config.Bind("界面", "打开窗口", new KeyboardShortcut(KeyCode.F9, KeyCode.LeftControl),
+                "开关「材质参数预设」窗口");
+            _subFolder = Config.Bind("导出", "UserData 子目录", "MaterialPreset",
+                "导出文件放在 游戏根目录/UserData/<该目录>/ 下，留空则直接放 UserData");
+
+            try
+            {
+                _harmony = new Harmony(Guid);
+                _harmony.PatchAll();
+            }
+            catch (Exception e)
+            {
+                Log.LogError("Harmony 补丁失败（拖窗口会带动模型）: " + e);
+            }
+
+            MaterialEditorBridge.EnsureInit();
+            RefreshFiles();
+            Log.LogInfo(DisplayName + " " + Version + " 已加载，导出目录: " + Folder);
+        }
+
+        void OnDestroy()
+        {
+            InputBlock.Clear();
+            if (_harmony != null)
+            {
+                try { _harmony.UnpatchSelf(); }
+                catch (Exception) { }
+                _harmony = null;
+            }
+            DestroyTexture(ref _texWindow);
+            DestroyTexture(ref _texTitleBg);
+            DestroyTexture(ref _texBox);
+            DestroyTexture(ref _texButton);
+            DestroyTexture(ref _texButtonHover);
+            DestroyTexture(ref _texButtonActive);
+            DestroyTexture(ref _texField);
+        }
+
+        static void DestroyTexture(ref Texture2D texture)
+        {
+            if (texture == null) return;
+            UnityEngine.Object.Destroy(texture);
+            texture = null;
+        }
+
+        void CloseWindow()
+        {
+            _visible = false;
+            _collapsed = false;
+            _noteOpen = false;
+            _helpOpen = false;
+            _dragging = false;
+            InputBlock.Clear();
+        }
+
+        void Update()
+        {
+            if (_hotkey.Value.IsDown())
+            {
+                if (_visible) CloseWindow();
+                else
+                {
+                    _visible = true;
+                    RefreshFiles();
+                }
+            }
+
+            InputBlock.Visible = _visible;
+            InputBlock.Dragging = _visible && _dragging;
+            InputBlock.Rects.Clear();
+            if (_visible)
+            {
+                InputBlock.Rects.Add(_rect);
+                if (_noteOpen) InputBlock.Rects.Add(_noteRect);
+                if (_helpOpen) InputBlock.Rects.Add(_helpRect);
+            }
+        }
+
+        void OnGUI()
+        {
+            if (!_visible)
+            {
+                InputBlock.Rects.Clear();
+                return;
+            }
+
+            // Input.mousePosition 被冻结后，只能靠 IMGUI 事件里的真实鼠标位置判断鼠标什么时候离开窗口
+            Event current = Event.current;
+            if (current != null && current.type != EventType.Used)
+                InputBlock.RawMouse = new Vector3(current.mousePosition.x, Screen.height - current.mousePosition.y, 0f);
+
+            EnsureFont();
+            EnsureStyle();
+
+            Font previous = GUI.skin.font;
+            if (_font != null) GUI.skin.font = _font;
+            try
+            {
+                _rect = GUI.Window(0x4D505231, _rect, DrawMain, GUIContent.none, _windowStyle);
+                // GUI.Window 的返回值会覆盖窗口函数里改的高度，折叠请求在这里补上
+                if (_pendingHeight > 0f)
+                {
+                    _rect.height = _pendingHeight;
+                    _pendingHeight = 0f;
+                }
+                if (_helpOpen)
+                    _helpRect = GUI.Window(0x4D505233, _helpRect, DrawHelp, GUIContent.none, _windowStyle);
+                if (_noteOpen)
+                    _noteRect = GUI.Window(0x4D505232, _noteRect, DrawNote, GUIContent.none, _windowStyle);
+            }
+            finally
+            {
+                GUI.skin.font = previous;
+            }
+        }
+
+        bool DrawFrame(ref Rect rect, string title, bool allowMinimize, float expandedHeight)
+        {
+            GUI.DrawTexture(new Rect(0f, 0f, rect.width, rect.height), _texWindow);
+
+            Rect titleRect = new Rect(1f, 1f, rect.width - 2f, TitleHeight);
+            GUI.Label(titleRect, title, _titleStyle);
+
+            if (allowMinimize)
+            {
+                if (GUI.Button(new Rect(rect.width - 50f, 4f, 20f, 18f), _collapsed ? "+" : "-", _smallStyle))
+                {
+                    _collapsed = !_collapsed;
+                    _pendingHeight = _collapsed ? TitleHeight + 2f : expandedHeight;
+                }
+            }
+
+            bool closed = GUI.Button(new Rect(rect.width - 27f, 4f, 20f, 18f), "x", _smallStyle);
+
+            Event e = Event.current;
+            if (e.type == EventType.MouseDown && titleRect.Contains(e.mousePosition)) _dragging = true;
+            else if (e.type == EventType.MouseUp) _dragging = false;
+
+            GUI.DragWindow(titleRect);
+            return closed;
+        }
+
+        void DrawMain(int id)
+        {
+            if (DrawFrame(ref _rect, "材质参数预设  -  Material Preset", true, WindowHeight))
+            {
+                CloseWindow();
+                return;
+            }
+            if (_collapsed) return;
+
+            Material material = MaterialEditorBridge.Ready ? MaterialEditorBridge.SelectedMaterial : null;
+            string shaderName = "";
+            int propCount = 0;
+            if (material != null)
+            {
+                shaderName = material.shader != null ? material.shader.name : "<无着色器>";
+                propCount = MaterialEditorBridge.GetProperties(shaderName).Count;
+            }
+
+            float bodyTop = TitleHeight + Pad;
+            float bodyHeight = _rect.height - bodyTop - Pad - 16f;
+            if (bodyHeight < 160f) bodyHeight = 160f;
+
+            GUILayout.BeginArea(new Rect(Pad, bodyTop, _rect.width - Pad * 2f, bodyHeight));
+
+            // ---------- 预设列表（占满上方剩余空间） ----------
+            GUILayout.BeginVertical(_boxStyle, GUILayout.ExpandHeight(true));
+            GUILayout.Label("已 导 出 的 预 设  （" + (_files == null ? 0 : _files.Count) + "）", _groupTitleStyle);
+            GUILayout.Space(4f);
+
+            _scroll = GUILayout.BeginScrollView(_scroll, _scrollStyle);
+            if (_files != null && _files.Count > 0)
+            {
+                for (int i = 0; i < _files.Count; i++)
+                {
+                    PresetFile file = _files[i];
+
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label((i + 1).ToString("00"), _hintStyle, GUILayout.Width(26f));
+                    GUILayout.Label(Trim(file.Name, 34), _labelClipStyle, GUILayout.Width(260f));
+                    if (GUILayout.Button("导入", _buttonStyle, GUILayout.Width(48f), GUILayout.Height(22f))) ImportFile(file);
+                    if (GUILayout.Button("删", _buttonStyle, GUILayout.Width(26f), GUILayout.Height(22f))) DeleteFile(file);
+                    GUILayout.EndHorizontal();
+
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Space(28f);
+                    GUILayout.Label(string.IsNullOrEmpty(file.Note) ? "（无备注）" : Trim(file.Note, 26),
+                        _hintStyle, GUILayout.Width(348f));
+                    GUILayout.EndHorizontal();
+
+                    GUILayout.Space(6f);
+                }
+            }
+            else
+            {
+                GUILayout.Label("这里还没有预设文件。点下面的「导出…」生成一个。", _labelStyle);
+            }
+            GUILayout.EndScrollView();
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6f);
+
+            // ---------- 当前材质 ----------
+            GUILayout.BeginVertical(_boxStyle);
+            GUILayout.Label("当 前 材 质", _groupTitleStyle);
+            GUILayout.Space(4f);
+            if (!MaterialEditorBridge.Ready)
+            {
+                GUILayout.Label("Material Editor 不可用：" + MaterialEditorBridge.Error, _labelStyle);
+            }
+            else if (material == null)
+            {
+                GUILayout.Label("还没有选中材质：先在 Material Editor 面板里点开一个材质。", _labelStyle);
+            }
+            else
+            {
+                GUILayout.Label("材质：" + material.name, _labelClipStyle);
+                GUILayout.Label("着色器：" + shaderName, _labelClipStyle);
+                GUILayout.Label("可导出参数：" + propCount + " 项（贴图不导出，只带 UV 缩放/偏移）", _labelStyle);
+            }
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6f);
+
+            // ---------- 按钮 ----------
+            GUILayout.BeginHorizontal();
+            bool wasEnabled = GUI.enabled;
+            GUI.enabled = material != null;
+            if (GUILayout.Button("导出…", _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true)))
+            {
+                _noteText = "";
+                _noteOpen = true;
+                _noteRect = new Rect(Screen.width * 0.5f - 218f, Screen.height * 0.5f - 130f, 436f, 260f);
+            }
+            GUI.enabled = wasEnabled;
+            if (GUILayout.Button("刷新列表", _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true))) RefreshFiles();
+            if (GUILayout.Button("打开文件夹", _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true))) OpenFolder();
+            if (GUILayout.Button("帮助", _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true)))
+            {
+                _helpOpen = !_helpOpen;
+                _helpRect = new Rect(Screen.width * 0.5f - 218f, Screen.height * 0.5f - 280f, 436f, 560f);
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(6f);
+
+            // ---------- 目录 / 状态 ----------
+            GUILayout.Label("目录：" + Folder, _hintStyle);
+
+            string statusLine = Time.realtimeSinceStartup < _statusUntil && !string.IsNullOrEmpty(_status) ? _status : " ";
+            GUILayout.Label(statusLine, _hintStyle);
+
+            GUILayout.EndArea();
+        }
+
+        void DrawHelp(int id)
+        {
+            if (DrawFrame(ref _helpRect, "用法说明", false, _helpRect.height))
+            {
+                _helpOpen = false;
+                return;
+            }
+
+            GUILayout.BeginArea(new Rect(Pad, TitleHeight + Pad, _helpRect.width - Pad * 2f, _helpRect.height - TitleHeight - Pad * 2f - 16f));
+
+            GUILayout.BeginVertical(_boxStyle);
+            GUILayout.Label("导 出", _groupTitleStyle);
+            GUILayout.Label("1. 在 Material Editor 面板里点开要分享的材质", _labelStyle);
+            GUILayout.Label("2. 点「导出…」，在弹出的窗口里写备注（可以不写）", _labelStyle);
+            GUILayout.Label("3. 选「导出 JSON」或「导出 TXT」", _labelStyle);
+            GUILayout.Label("4. 文件写到 UserData/MaterialPreset/", _labelStyle);
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6f);
+
+            GUILayout.BeginVertical(_boxStyle);
+            GUILayout.Label("导 入", _groupTitleStyle);
+            GUILayout.Label("1. 把对方给的文件放进自己的 UserData/MaterialPreset/", _labelStyle);
+            GUILayout.Label("2. 回到本窗口点「刷新列表」", _labelStyle);
+            GUILayout.Label("3. 在 Material Editor 里选中目标材质", _labelStyle);
+            GUILayout.Label("4. 在列表里点对应的「导入」", _labelStyle);
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6f);
+
+            GUILayout.BeginVertical(_boxStyle);
+            GUILayout.Label("注 意", _groupTitleStyle);
+            GUILayout.Label("· 只导出数值参数，贴图不导出，对方需要同一套贴图（同一个 zipmod）", _labelStyle);
+            GUILayout.Label("· 着色器不同时，会先自动切换着色器再写参数", _labelStyle);
+            GUILayout.Label("· 没有 Material Editor 面板定义的着色器导不出参数", _labelStyle);
+            GUILayout.Label("· 只能拖标题栏；鼠标压在窗口上时不会带动下面的模型 / 视角", _labelStyle);
+            GUILayout.Label("· 右上角「-」收起、「x」关闭，Ctrl + F9 开关窗口", _labelStyle);
+            GUILayout.EndVertical();
+
+            GUILayout.FlexibleSpace();
+
+            GUILayout.BeginHorizontal();
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("知道了", _buttonStyle, GUILayout.Width(120f), GUILayout.Height(28f))) _helpOpen = false;
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            GUILayout.EndArea();
+        }
+
+        void DrawNote(int id)
+        {
+            if (DrawFrame(ref _noteRect, "导出预设（备注可留空）", false, _noteRect.height))
+            {
+                _noteOpen = false;
+                return;
+            }
+
+            GUILayout.BeginArea(new Rect(Pad, TitleHeight + Pad, _noteRect.width - Pad * 2f, _noteRect.height - TitleHeight - Pad * 2f - 16f));
+
+            GUILayout.BeginVertical(_boxStyle);
+            GUILayout.Label("备 注", _groupTitleStyle);
+            GUILayout.Label("会写进文件，方便对方认出这是什么参数。可以留空。", _labelStyle);
+            _noteText = GUILayout.TextArea(_noteText ?? "", _textAreaStyle, GUILayout.Height(76f));
+            GUILayout.EndVertical();
+
+            GUILayout.FlexibleSpace();
+
+            GUILayout.BeginHorizontal();
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("导出 JSON", _buttonStyle, GUILayout.Width(104f), GUILayout.Height(28f))) Export("json");
+            if (GUILayout.Button("导出 TXT", _buttonStyle, GUILayout.Width(104f), GUILayout.Height(28f))) Export("txt");
+            if (GUILayout.Button("取消", _buttonStyle, GUILayout.Width(72f), GUILayout.Height(28f))) _noteOpen = false;
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            GUILayout.EndArea();
+        }
+
+        void Export(string extension)
+        {
+            Material material = MaterialEditorBridge.SelectedMaterial;
+            if (material == null)
+            {
+                SetStatus("没有选中的材质");
+                _noteOpen = false;
+                return;
+            }
+
+            try
+            {
+                PresetData preset = PresetIO.Capture(material);
+                preset.Note = (_noteText ?? "").Trim();
+                if (preset.Count == 0)
+                {
+                    SetStatus("这个材质没有可导出的数值参数");
+                    _noteOpen = false;
+                    return;
+                }
+
+                string folder = Folder;
+                Directory.CreateDirectory(folder);
+                string path = Path.Combine(folder, PresetIO.BuildFileName(preset, extension));
+                if (extension == "json") PresetIO.WriteJson(preset, path);
+                else PresetIO.WriteTxt(preset, path);
+
+                SetStatus("已导出 " + Path.GetFileName(path) + "（" + preset.Count + " 项参数）");
+                _noteOpen = false;
+                RefreshFiles();
+                Log.LogInfo("export -> " + path);
+            }
+            catch (Exception e)
+            {
+                SetStatus("导出失败：" + e.Message);
+                Log.LogError(e);
+            }
+        }
+
+        void ImportFile(PresetFile file)
+        {
+            Material material = MaterialEditorBridge.SelectedMaterial;
+            if (material == null)
+            {
+                SetStatus("先在 Material Editor 里选中要导入的材质");
+                return;
+            }
+
+            try
+            {
+                PresetData preset = PresetIO.Read(file.Path);
+                string message;
+                int applied = PresetIO.Apply(preset, material, out message);
+                SetStatus("已导入 " + file.Name + "：" + applied + " 项参数" +
+                          (string.IsNullOrEmpty(message) ? "" : "（" + message + "）"));
+                Log.LogInfo("import -> " + file.Path + " (" + applied + " props)");
+            }
+            catch (Exception e)
+            {
+                SetStatus("导入失败：" + e.Message);
+                Log.LogError(e);
+            }
+        }
+
+        void DeleteFile(PresetFile file)
+        {
+            try
+            {
+                File.Delete(file.Path);
+                SetStatus("已删除 " + file.Name);
+                RefreshFiles();
+            }
+            catch (Exception e)
+            {
+                SetStatus("删除失败：" + e.Message);
+            }
+        }
+
+        void RefreshFiles()
+        {
+            try { _files = PresetIO.List(Folder); }
+            catch (Exception e)
+            {
+                _files = new List<PresetFile>();
+                Log.LogWarning("列出预设失败: " + e.Message);
+            }
+        }
+
+        void OpenFolder()
+        {
+            string folder = Folder;
+            try { Directory.CreateDirectory(folder); }
+            catch (Exception) { }
+
+            // Mono 里 explorer.exe + 引号参数经常被二次转义，先让 shell 直接打开目录
+            try
+            {
+                Process.Start(folder);
+                Log.LogInfo("open folder -> " + folder);
+                return;
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning("Process.Start(folder) 失败: " + e.Message);
+            }
+
+            try
+            {
+                ProcessStartInfo info = new ProcessStartInfo("explorer.exe");
+                info.Arguments = "\"" + folder + "\"";
+                info.UseShellExecute = true;
+                Process.Start(info);
+                Log.LogInfo("open folder (explorer) -> " + folder);
+            }
+            catch (Exception e)
+            {
+                SetStatus("打开文件夹失败：" + e.Message + "（路径：" + folder + "）");
+                Log.LogError(e);
+            }
+        }
+
+        void SetStatus(string message)
+        {
+            _status = message;
+            _statusUntil = Time.realtimeSinceStartup + 5f;
+            Log.LogInfo(message);
+        }
+
+        void EnsureFont()
+        {
+            if (_font != null) return;
+            try
+            {
+                _font = Font.CreateDynamicFontFromOSFont(
+                    new string[] { "Microsoft YaHei", "Microsoft YaHei UI", "SimHei", "Arial Unicode MS" }, 13);
+            }
+            catch (Exception) { _font = null; }
+        }
+
+        void EnsureStyle()
+        {
+            if (_windowStyle != null) return;
+
+            Color line = new Color(0.32f, 0.32f, 0.35f, 1f);
+
+            _texWindow = MakeBox(new Color(0.14f, 0.14f, 0.15f, 1f), line);
+            _texBox = MakeBox(new Color(0.06f, 0.06f, 0.07f, 1f), line);
+            _texButton = MakeBox(new Color(0.21f, 0.21f, 0.23f, 1f), line);
+            _texButtonHover = MakeBox(new Color(0.29f, 0.29f, 0.32f, 1f), line);
+            _texButtonActive = MakeBox(new Color(0.37f, 0.37f, 0.41f, 1f), line);
+            _texField = MakeBox(new Color(0.06f, 0.06f, 0.07f, 1f), line);
+
+            _windowStyle = new GUIStyle(GUI.skin.box);
+            _windowStyle.normal.background = _texWindow;
+            _windowStyle.border = new RectOffset(1, 1, 1, 1);
+            _windowStyle.padding = new RectOffset(0, 0, 0, 0);
+            _windowStyle.margin = new RectOffset(0, 0, 0, 0);
+
+            _texTitleBg = MakeBox(new Color(0.19f, 0.19f, 0.21f, 1f), line);
+            _titleStyle = new GUIStyle(GUI.skin.label);
+            _titleStyle.normal.background = _texTitleBg;
+            _titleStyle.normal.textColor = new Color(0.92f, 0.92f, 0.94f, 1f);
+            _titleStyle.alignment = TextAnchor.MiddleCenter;
+            _titleStyle.fontStyle = FontStyle.Bold;
+            _titleStyle.border = new RectOffset(1, 1, 1, 1);
+            _titleStyle.clipping = TextClipping.Clip;
+
+            _boxStyle = new GUIStyle(GUI.skin.box);
+            _boxStyle.normal.background = _texBox;
+            _boxStyle.border = new RectOffset(1, 1, 1, 1);
+            _boxStyle.padding = new RectOffset(6, 6, 6, 8);
+            _boxStyle.margin = new RectOffset(0, 0, 0, 0);
+
+            _groupTitleStyle = new GUIStyle(GUI.skin.label);
+            _groupTitleStyle.normal.textColor = new Color(0.92f, 0.92f, 0.94f, 1f);
+            _groupTitleStyle.alignment = TextAnchor.MiddleCenter;
+            _groupTitleStyle.fontStyle = FontStyle.Bold;
+            _groupTitleStyle.fontSize = 13;
+            _groupTitleStyle.clipping = TextClipping.Clip;
+
+            _labelStyle = new GUIStyle(GUI.skin.label);
+            _labelStyle.normal.textColor = new Color(0.82f, 0.82f, 0.85f, 1f);
+            _labelStyle.fontSize = 12;
+            _labelStyle.wordWrap = true;
+
+            _labelClipStyle = new GUIStyle(_labelStyle);
+            _labelClipStyle.wordWrap = false;
+            _labelClipStyle.clipping = TextClipping.Clip;
+            _labelClipStyle.alignment = TextAnchor.MiddleLeft;
+
+            _hintStyle = new GUIStyle(GUI.skin.label);
+            _hintStyle.normal.textColor = new Color(0.70f, 0.70f, 0.74f, 1f);
+            _hintStyle.fontSize = 12;
+            _hintStyle.alignment = TextAnchor.MiddleLeft;
+            _hintStyle.clipping = TextClipping.Clip;
+            _hintStyle.wordWrap = false;
+
+            _buttonStyle = new GUIStyle(GUI.skin.button);
+            _buttonStyle.normal.background = _texButton;
+            _buttonStyle.hover.background = _texButtonHover;
+            _buttonStyle.active.background = _texButtonActive;
+            _buttonStyle.normal.textColor = new Color(0.88f, 0.88f, 0.90f, 1f);
+            _buttonStyle.hover.textColor = Color.white;
+            _buttonStyle.active.textColor = Color.white;
+            _buttonStyle.alignment = TextAnchor.MiddleCenter;
+            _buttonStyle.fontSize = 12;
+            _buttonStyle.border = new RectOffset(1, 1, 1, 1);
+
+            _smallStyle = new GUIStyle(GUI.skin.button);
+            _smallStyle.normal.background = _texButton;
+            _smallStyle.hover.background = _texButtonHover;
+            _smallStyle.active.background = _texButtonActive;
+            _smallStyle.normal.textColor = new Color(0.88f, 0.88f, 0.90f, 1f);
+            _smallStyle.hover.textColor = Color.white;
+            _smallStyle.active.textColor = Color.white;
+            _smallStyle.alignment = TextAnchor.MiddleCenter;
+            _smallStyle.fontSize = 12;
+            _smallStyle.padding = new RectOffset(0, 0, 0, 0);
+            _smallStyle.border = new RectOffset(1, 1, 1, 1);
+            _smallStyle.margin = new RectOffset(0, 0, 0, 0);
+
+            // 列表区不画默认的黑色半透明底，直接嵌在 box 里
+            _scrollStyle = new GUIStyle(GUI.skin.scrollView);
+            _scrollStyle.normal.background = null;
+            _scrollStyle.hover.background = null;
+            _scrollStyle.active.background = null;
+            _scrollStyle.focused.background = null;
+            _scrollStyle.border = new RectOffset(0, 0, 0, 0);
+            _scrollStyle.padding = new RectOffset(0, 0, 0, 0);
+
+            _textAreaStyle = new GUIStyle(GUI.skin.textArea);
+            _textAreaStyle.normal.background = _texField;
+            _textAreaStyle.focused.background = _texField;
+            _textAreaStyle.normal.textColor = new Color(0.90f, 0.90f, 0.92f, 1f);
+            _textAreaStyle.focused.textColor = Color.white;
+            _textAreaStyle.padding = new RectOffset(6, 6, 4, 4);
+            _textAreaStyle.border = new RectOffset(1, 1, 1, 1);
+            _textAreaStyle.fontSize = 12;
+            _textAreaStyle.wordWrap = true;
+
+            if (_font != null)
+            {
+                _titleStyle.font = _font;
+                _groupTitleStyle.font = _font;
+                _labelStyle.font = _font;
+                _labelClipStyle.font = _font;
+                _hintStyle.font = _font;
+                _buttonStyle.font = _font;
+                _smallStyle.font = _font;
+                _textAreaStyle.font = _font;
+            }
+        }
+
+        /// <summary>按字符数截断（超出部分用 … 收尾），文件名列固定宽度，必须自己截，否则会把右边按钮挤出去</summary>
+        static string Trim(string text, int max)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            text = text.Replace('\n', ' ').Replace('\r', ' ');
+            return text.Length <= max ? text : text.Substring(0, max) + "…";
+        }
+
+        static Texture2D MakeBox(Color fill, Color border)
+        {
+            Texture2D texture = new Texture2D(3, 3, TextureFormat.RGBA32, false);
+            texture.hideFlags = HideFlags.HideAndDontSave;
+            for (int y = 0; y < 3; y++)
+            {
+                for (int x = 0; x < 3; x++)
+                    texture.SetPixel(x, y, (x == 0 || y == 0 || x == 2 || y == 2) ? border : fill);
+            }
+            texture.filterMode = FilterMode.Point;
+            texture.wrapMode = TextureWrapMode.Clamp;
+            texture.Apply();
+            return texture;
+        }
+
+
+    }
+}

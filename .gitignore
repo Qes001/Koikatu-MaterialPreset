@@ -1,0 +1,4 @@
+dist/
+obj/
+*.bak_*
+*.user
