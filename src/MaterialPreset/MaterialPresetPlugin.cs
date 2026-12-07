@@ -22,7 +22,7 @@ namespace KK_MaterialPreset
     {
         public const string Guid = "com.dowond.kk.materialpreset";
         public const string DisplayName = "Material Preset";
-        public const string Version = "0.3.2";
+        public const string Version = "0.3.3";
         public const string MaterialEditorGuid = "com.deathweasel.bepinex.materialeditor";
 
         const float WindowWidth = 436f;
@@ -110,6 +110,8 @@ namespace KK_MaterialPreset
             }
 
             MaterialEditorBridge.EnsureInit();
+            // 上次没退干净留下的贴图暂存目录，启动时直接清掉
+            ClearTextureCache(true);
             RefreshFiles();
             Log.LogInfo(DisplayName + " " + Version + " 已加载，导出目录: " + Folder);
         }
@@ -163,8 +165,8 @@ namespace KK_MaterialPreset
 
             if (Time.realtimeSinceStartup >= _cacheCleanAt)
             {
-                _cacheCleanAt = Time.realtimeSinceStartup + 60f;
-                ClearTextureCache();
+                _cacheCleanAt = Time.realtimeSinceStartup + 30f;
+                ClearTextureCache(false);
             }
 
             InputBlock.Visible = _visible;
@@ -644,8 +646,11 @@ namespace KK_MaterialPreset
             // 由 ClearTextureCache 定时清理（超过 30 分钟没动过的目录）
         }
 
-        /// <summary>清掉导入包里用过、且已经放了很久的贴图暂存目录</summary>
-        void ClearTextureCache()
+        /// <summary>
+        /// 清贴图暂存目录：force = 启动时把上次残留的全删；
+        /// 否则只删放了一分钟以上的（MaterialEditor 的贴图接口下一帧就读完文件了）
+        /// </summary>
+        void ClearTextureCache(bool force)
         {
             try
             {
@@ -658,7 +663,8 @@ namespace KK_MaterialPreset
                     try
                     {
                         DirectoryInfo info = new DirectoryInfo(dirs[i]);
-                        if ((now - info.LastWriteTime).TotalMinutes > 30) Directory.Delete(dirs[i], true);
+                        if (force || (now - info.LastWriteTime).TotalMinutes > 1)
+                            Directory.Delete(dirs[i], true);
                     }
                     catch (Exception) { }
                 }
