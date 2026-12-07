@@ -22,7 +22,7 @@ namespace KK_MaterialPreset
     {
         public const string Guid = "com.dowond.kk.materialpreset";
         public const string DisplayName = "Material Preset";
-        public const string Version = "0.3.0";
+        public const string Version = "0.3.2";
         public const string MaterialEditorGuid = "com.deathweasel.bepinex.materialeditor";
 
         const float WindowWidth = 436f;
@@ -42,6 +42,7 @@ namespace KK_MaterialPreset
         bool _helpOpen;
         bool _dragging;
         float _pendingHeight;
+        float _cacheCleanAt;
         string _noteText = "";
         string _status = "";
         float _statusUntil;
@@ -80,6 +81,13 @@ namespace KK_MaterialPreset
                 string gameRoot = Path.GetDirectoryName(Application.dataPath);
                 return Path.Combine(Path.Combine(gameRoot, "UserData"), _subFolder.Value);
             }
+        }
+
+        /// <summary>导入包时解压贴图的暂存目录。MaterialEditor 的贴图接口要到下一次 Update 才读文件，
+        /// 所以这里不能导入完就删，留一段时间再清。</summary>
+        string CacheFolder
+        {
+            get { return Path.Combine(Folder, ".cache"); }
         }
 
         void Awake()
@@ -151,6 +159,12 @@ namespace KK_MaterialPreset
                     _visible = true;
                     RefreshFiles();
                 }
+            }
+
+            if (Time.realtimeSinceStartup >= _cacheCleanAt)
+            {
+                _cacheCleanAt = Time.realtimeSinceStartup + 60f;
+                ClearTextureCache();
             }
 
             InputBlock.Visible = _visible;
@@ -588,19 +602,31 @@ namespace KK_MaterialPreset
                 int textures = 0;
                 if (preset.TextureFiles.Count > 0)
                 {
-                    tempDir = Path.Combine(Path.GetTempPath(), "KK_MaterialPreset_" + System.Guid.NewGuid().ToString("N"));
+                    // 不能放系统临时目录再立刻删：MaterialEditor 的贴图接口是下一帧才读文件的
+                    tempDir = Path.Combine(CacheFolder, System.Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(tempDir);
 
                     foreach (KeyValuePair<string, string> kv in preset.TextureFiles)
                     {
                         byte[] data;
-                        if (!entries.TryGetValue(kv.Value, out data) || data == null) continue;
+                        if (!entries.TryGetValue(kv.Value, out data) || data == null)
+                        {
+                            Log.LogWarning("包内缺少贴图 " + kv.Value);
+                            continue;
+                        }
 
                         string path = Path.Combine(tempDir, Path.GetFileName(kv.Value));
                         File.WriteAllBytes(path, data);
 
-                        if (MaterialEditorBridge.ApplyTexture(material, kv.Key, path)) textures++;
-                        else if (ApplyTextureDirect(material, kv.Key, data)) textures++;
+                        // Material Editor 的贴图接口是异步的（要等 Update 才真正设置），
+                        // 找不到目标材质时还会静默失败，所以不管它报不报成功都再直接写一次，
+                        // 保证画面立刻恢复；面板接口成功的那次负责把贴图记进角色卡数据
+                        bool panelOk = MaterialEditorBridge.ApplyTexture(material, kv.Key, path);
+                        bool directOk = ApplyTextureDirect(material, kv.Key, data);
+                        Log.LogInfo("import texture " + kv.Key + " (" + kv.Value + ") panel=" + panelOk + " direct=" + directOk);
+
+                        if (panelOk || directOk) textures++;
+                        else Log.LogWarning("贴图写回失败: " + kv.Key);
                     }
                 }
 
@@ -614,14 +640,30 @@ namespace KK_MaterialPreset
                 SetStatus("导入失败：" + e.Message);
                 Log.LogError(e);
             }
-            finally
+            // 解压目录不在这里删：MaterialEditor 的贴图接口要等下一次 Update 才读文件，
+            // 由 ClearTextureCache 定时清理（超过 30 分钟没动过的目录）
+        }
+
+        /// <summary>清掉导入包里用过、且已经放了很久的贴图暂存目录</summary>
+        void ClearTextureCache()
+        {
+            try
             {
-                if (tempDir != null)
+                if (!Directory.Exists(CacheFolder)) return;
+
+                string[] dirs = Directory.GetDirectories(CacheFolder);
+                DateTime now = DateTime.Now;
+                for (int i = 0; i < dirs.Length; i++)
                 {
-                    try { Directory.Delete(tempDir, true); }
+                    try
+                    {
+                        DirectoryInfo info = new DirectoryInfo(dirs[i]);
+                        if ((now - info.LastWriteTime).TotalMinutes > 30) Directory.Delete(dirs[i], true);
+                    }
                     catch (Exception) { }
                 }
             }
+            catch (Exception) { }
         }
 
         /// <summary>拿不到 Material Editor 写回接口时，直接把贴图塞进材质（立刻可见，但不进角色卡数据）</summary>

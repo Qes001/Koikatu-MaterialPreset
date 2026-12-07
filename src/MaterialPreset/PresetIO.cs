@@ -108,6 +108,8 @@ namespace KK_MaterialPreset
 
             int count = 0;
             List<MaterialEditorBridge.PropInfo> props = MaterialEditorBridge.GetProperties(preset.ShaderName);
+            if (props.Count == 0 && MaterialPresetPlugin.Log != null)
+                MaterialPresetPlugin.Log.LogWarning("shader " + preset.ShaderName + " 没有面板定义，导出包里不会带贴图");
             for (int i = 0; i < props.Count; i++)
             {
                 MaterialEditorBridge.PropInfo prop = props[i];
@@ -132,6 +134,9 @@ namespace KK_MaterialPreset
                 files[entry] = png;
                 preset.TextureFiles[actual] = entry;
                 count++;
+
+                if (MaterialPresetPlugin.Log != null)
+                    MaterialPresetPlugin.Log.LogInfo("export texture " + actual + " -> " + entry + " (" + png.Length + " bytes)");
             }
             return count;
         }
