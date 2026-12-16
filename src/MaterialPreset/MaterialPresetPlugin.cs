@@ -22,19 +22,20 @@ namespace KK_MaterialPreset
     {
         public const string Guid = "com.dowond.kk.materialpreset";
         public const string DisplayName = "Material Preset";
-        public const string Version = "0.3.3";
+        public const string Version = "0.4.0";
         public const string MaterialEditorGuid = "com.deathweasel.bepinex.materialeditor";
 
-        const float WindowWidth = 436f;
-        const float WindowHeight = 640f;
-        const float TitleHeight = 26f;
-        const float Pad = 8f;
+        const float WindowWidth = 460f;
+        const float WindowHeight = 660f;
+        const float TitleHeight = 28f;
+        const float Pad = 10f;
 
         internal static MaterialPresetPlugin Instance;
         internal static ManualLogSource Log;
 
         static ConfigEntry<KeyboardShortcut> _hotkey;
         static ConfigEntry<string> _subFolder;
+        static ConfigEntry<string> _language;
 
         bool _visible;
         bool _collapsed;
@@ -52,12 +53,14 @@ namespace KK_MaterialPreset
         Harmony _harmony;
 
         Rect _rect = new Rect(60f, 40f, WindowWidth, WindowHeight);
-        Rect _noteRect = new Rect(200f, 180f, 436f, 300f);
-        Rect _helpRect = new Rect(160f, 80f, 436f, 600f);
+        Rect _noteRect = new Rect(200f, 180f, 480f, 300f);
+        Rect _helpRect = new Rect(160f, 80f, 460f, 620f);
 
         GUIStyle _windowStyle;
         GUIStyle _titleStyle;
         GUIStyle _boxStyle;
+        GUIStyle _headerStyle;
+        GUIStyle _rowStyle;
         GUIStyle _smallStyle;
         GUIStyle _buttonStyle;
         GUIStyle _groupTitleStyle;
@@ -69,6 +72,8 @@ namespace KK_MaterialPreset
         Texture2D _texWindow;
         Texture2D _texTitleBg;
         Texture2D _texBox;
+        Texture2D _texHeader;
+        Texture2D _texRow;
         Texture2D _texButton;
         Texture2D _texButtonHover;
         Texture2D _texButtonActive;
@@ -98,6 +103,8 @@ namespace KK_MaterialPreset
                 "开关「材质参数预设」窗口");
             _subFolder = Config.Bind("导出", "UserData 子目录", "MaterialPreset",
                 "导出文件放在 游戏根目录/UserData/<该目录>/ 下，留空则直接放 UserData");
+            _language = Config.Bind("界面", "语言", "zh", "界面语言：zh / en；窗口左上角按钮也可以切换");
+            L10n.Load(_language.Value);
 
             try
             {
@@ -128,6 +135,8 @@ namespace KK_MaterialPreset
             DestroyTexture(ref _texWindow);
             DestroyTexture(ref _texTitleBg);
             DestroyTexture(ref _texBox);
+            DestroyTexture(ref _texHeader);
+            DestroyTexture(ref _texRow);
             DestroyTexture(ref _texButton);
             DestroyTexture(ref _texButtonHover);
             DestroyTexture(ref _texButtonActive);
@@ -222,22 +231,29 @@ namespace KK_MaterialPreset
         {
             GUI.DrawTexture(new Rect(0f, 0f, rect.width, rect.height), _texWindow);
 
-            Rect titleRect = new Rect(1f, 1f, rect.width - 2f, TitleHeight);
-            GUI.Label(titleRect, title, _titleStyle);
-
-            if (allowMinimize)
+            Rect langRect = new Rect(5f, 5f, 30f, 18f);
+            if (GUI.Button(langRect, L10n.ShortName, _smallStyle))
             {
-                if (GUI.Button(new Rect(rect.width - 50f, 4f, 20f, 18f), _collapsed ? "+" : "-", _smallStyle))
-                {
-                    _collapsed = !_collapsed;
-                    _pendingHeight = _collapsed ? TitleHeight + 2f : expandedHeight;
-                }
+                L10n.Next();
+                _language.Value = L10n.Code;
             }
 
-            bool closed = GUI.Button(new Rect(rect.width - 27f, 4f, 20f, 18f), "x", _smallStyle);
+            Rect titleRect = new Rect(40f, 1f, rect.width - 100f, TitleHeight);
+            GUI.Label(titleRect, L10n.T(title), _titleStyle);
+
+            Rect minRect = new Rect(rect.width - 50f, 5f, 20f, 18f);
+            Rect closeRect = new Rect(rect.width - 27f, 5f, 20f, 18f);
+            if (allowMinimize && GUI.Button(minRect, _collapsed ? "+" : "-", _smallStyle))
+            {
+                _collapsed = !_collapsed;
+                _pendingHeight = _collapsed ? TitleHeight + 2f : expandedHeight;
+            }
+            bool closed = GUI.Button(closeRect, "x", _smallStyle);
 
             Event e = Event.current;
-            if (e.type == EventType.MouseDown && titleRect.Contains(e.mousePosition)) _dragging = true;
+            bool onControl = langRect.Contains(e.mousePosition) || closeRect.Contains(e.mousePosition) ||
+                             (allowMinimize && minRect.Contains(e.mousePosition));
+            if (e.type == EventType.MouseDown && titleRect.Contains(e.mousePosition) && !onControl) _dragging = true;
             else if (e.type == EventType.MouseUp) _dragging = false;
 
             GUI.DragWindow(titleRect);
@@ -259,7 +275,7 @@ namespace KK_MaterialPreset
             int textureCount = 0;
             if (material != null)
             {
-                shaderName = material.shader != null ? material.shader.name : "<无着色器>";
+                shaderName = material.shader != null ? material.shader.name : L10n.T("<无着色器>");
                 List<MaterialEditorBridge.PropInfo> props = MaterialEditorBridge.GetProperties(shaderName);
                 propCount = props.Count;
                 for (int i = 0; i < props.Count; i++)
@@ -274,7 +290,9 @@ namespace KK_MaterialPreset
 
             // ---------- 预设列表（占满上方剩余空间） ----------
             GUILayout.BeginVertical(_boxStyle, GUILayout.ExpandHeight(true));
-            GUILayout.Label("已 导 出 的 预 设  （" + (_files == null ? 0 : _files.Count) + "）", _groupTitleStyle);
+            GUILayout.BeginHorizontal(_headerStyle);
+            GUILayout.Label(string.Format(L10n.T("已 导 出 的 预 设  （{0}）"), _files == null ? 0 : _files.Count), _groupTitleStyle);
+            GUILayout.EndHorizontal();
             GUILayout.Space(4f);
 
             _scroll = GUILayout.BeginScrollView(_scroll, _scrollStyle);
@@ -283,26 +301,25 @@ namespace KK_MaterialPreset
                 for (int i = 0; i < _files.Count; i++)
                 {
                     PresetFile file = _files[i];
-
+                    GUILayout.BeginVertical(_rowStyle);
                     GUILayout.BeginHorizontal();
                     GUILayout.Label((i + 1).ToString("00"), _hintStyle, GUILayout.Width(26f));
-                    GUILayout.Label(Trim(file.Name, 34), _labelClipStyle, GUILayout.Width(260f));
-                    if (GUILayout.Button("导入", _buttonStyle, GUILayout.Width(48f), GUILayout.Height(22f))) ImportFile(file);
-                    if (GUILayout.Button("删", _buttonStyle, GUILayout.Width(26f), GUILayout.Height(22f))) DeleteFile(file);
+                    GUILayout.Label(Trim(file.Name, 40), _labelClipStyle, GUILayout.ExpandWidth(true));
+                    if (GUILayout.Button(L10n.BtnImport, _buttonStyle, GUILayout.Width(58f), GUILayout.Height(22f))) ImportFile(file);
+                    if (GUILayout.Button(L10n.BtnDelete, _buttonStyle, GUILayout.Width(36f), GUILayout.Height(22f))) DeleteFile(file);
                     GUILayout.EndHorizontal();
-
                     GUILayout.BeginHorizontal();
                     GUILayout.Space(28f);
-                    GUILayout.Label(string.IsNullOrEmpty(file.Note) ? "（无备注）" : Trim(file.Note, 26),
-                        _hintStyle, GUILayout.Width(348f));
+                    GUILayout.Label(string.IsNullOrEmpty(file.Note) ? L10n.T("（无备注）") : Trim(file.Note, 32),
+                        _hintStyle, GUILayout.ExpandWidth(true));
                     GUILayout.EndHorizontal();
-
-                    GUILayout.Space(6f);
+                    GUILayout.EndVertical();
+                    GUILayout.Space(4f);
                 }
             }
             else
             {
-                GUILayout.Label("这里还没有预设文件。点下面的「导出…」生成一个。", _labelStyle);
+                GUILayout.Label(L10n.T("这里还没有预设文件。点下面的「导出…」生成一个。"), _labelStyle);
             }
             GUILayout.EndScrollView();
             GUILayout.EndVertical();
@@ -311,21 +328,23 @@ namespace KK_MaterialPreset
 
             // ---------- 当前材质 ----------
             GUILayout.BeginVertical(_boxStyle);
-            GUILayout.Label("当 前 材 质", _groupTitleStyle);
+            GUILayout.BeginHorizontal(_headerStyle);
+            GUILayout.Label(L10n.T("当 前 材 质"), _groupTitleStyle);
+            GUILayout.EndHorizontal();
             GUILayout.Space(4f);
             if (!MaterialEditorBridge.Ready)
             {
-                GUILayout.Label("Material Editor 不可用：" + MaterialEditorBridge.Error, _labelStyle);
+                GUILayout.Label(L10n.T("Material Editor 不可用：") + MaterialEditorBridge.Error, _labelStyle);
             }
             else if (material == null)
             {
-                GUILayout.Label("还没有选中材质：先在 Material Editor 面板里点开一个材质。", _labelStyle);
+                GUILayout.Label(L10n.T("还没有选中材质：先在 Material Editor 面板里点开一个材质。"), _labelStyle);
             }
             else
             {
-                GUILayout.Label("材质：" + material.name, _labelClipStyle);
-                GUILayout.Label("着色器：" + shaderName, _labelClipStyle);
-                GUILayout.Label("可导出参数：" + propCount + " 项，贴图 " + textureCount + " 张（导出包能连贴图一起打包）", _labelStyle);
+                GUILayout.Label(L10n.T("材质：") + material.name, _labelClipStyle);
+                GUILayout.Label(L10n.T("着色器：") + shaderName, _labelClipStyle);
+                GUILayout.Label(string.Format(L10n.T("可导出参数：{0} 项，贴图 {1} 张（导出包能连贴图一起打包）"), propCount, textureCount), _labelStyle);
             }
             GUILayout.EndVertical();
 
@@ -335,26 +354,26 @@ namespace KK_MaterialPreset
             GUILayout.BeginHorizontal();
             bool wasEnabled = GUI.enabled;
             GUI.enabled = material != null;
-            if (GUILayout.Button("导出…", _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true)))
+            if (GUILayout.Button(L10n.BtnExport, _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true)))
             {
                 _noteText = "";
                 _noteOpen = true;
-                _noteRect = new Rect(Screen.width * 0.5f - 218f, Screen.height * 0.5f - 150f, 436f, 300f);
+                _noteRect = new Rect(Screen.width * 0.5f - 240f, Screen.height * 0.5f - 150f, 480f, 300f);
             }
             GUI.enabled = wasEnabled;
-            if (GUILayout.Button("刷新列表", _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true))) RefreshFiles();
-            if (GUILayout.Button("打开文件夹", _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true))) OpenFolder();
-            if (GUILayout.Button("帮助", _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true)))
+            if (GUILayout.Button(L10n.BtnRefresh, _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true))) RefreshFiles();
+            if (GUILayout.Button(L10n.BtnOpenFolder, _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true))) OpenFolder();
+            if (GUILayout.Button(L10n.BtnHelp, _buttonStyle, GUILayout.Height(26f), GUILayout.ExpandWidth(true)))
             {
                 _helpOpen = !_helpOpen;
-                _helpRect = new Rect(Screen.width * 0.5f - 218f, Screen.height * 0.5f - 300f, 436f, 600f);
+                _helpRect = new Rect(Screen.width * 0.5f - 230f, Screen.height * 0.5f - 310f, 460f, 620f);
             }
             GUILayout.EndHorizontal();
 
             GUILayout.Space(6f);
 
             // ---------- 目录 / 状态 ----------
-            GUILayout.Label("目录：" + Folder, _hintStyle);
+            GUILayout.Label(L10n.T("目录：") + Folder, _hintStyle);
 
             string statusLine = Time.realtimeSinceStartup < _statusUntil && !string.IsNullOrEmpty(_status) ? _status : " ";
             GUILayout.Label(statusLine, _hintStyle);
@@ -373,42 +392,48 @@ namespace KK_MaterialPreset
             GUILayout.BeginArea(new Rect(Pad, TitleHeight + Pad, _helpRect.width - Pad * 2f, _helpRect.height - TitleHeight - Pad * 2f - 16f));
 
             GUILayout.BeginVertical(_boxStyle);
-            GUILayout.Label("导 出", _groupTitleStyle);
-            GUILayout.Label("1. 在 Material Editor 面板里点开要分享的材质", _labelStyle);
-            GUILayout.Label("2. 点「导出…」，在弹出的窗口里写备注（可以不写）", _labelStyle);
-            GUILayout.Label("3. 想连贴图一起给：选「导出包（参数 + 贴图）」", _labelStyle);
-            GUILayout.Label("   只要参数：选「导出 JSON」或「导出 TXT」", _labelStyle);
-            GUILayout.Label("4. 文件写到 UserData/MaterialPreset/", _labelStyle);
+            GUILayout.BeginHorizontal(_headerStyle);
+            GUILayout.Label(L10n.T("导 出"), _groupTitleStyle);
+            GUILayout.EndHorizontal();
+            GUILayout.Label(L10n.T("1. 在 Material Editor 面板里点开要分享的材质"), _labelStyle);
+            GUILayout.Label(L10n.T("2. 点「导出…」，在弹出的窗口里写备注（可以不写）"), _labelStyle);
+            GUILayout.Label(L10n.T("3. 想连贴图一起给：选「导出包（参数 + 贴图）」"), _labelStyle);
+            GUILayout.Label(L10n.T("   只要参数：选「导出 JSON」或「导出 TXT」"), _labelStyle);
+            GUILayout.Label(L10n.T("4. 文件写到 UserData/MaterialPreset/"), _labelStyle);
             GUILayout.EndVertical();
 
             GUILayout.Space(6f);
 
             GUILayout.BeginVertical(_boxStyle);
-            GUILayout.Label("导 入", _groupTitleStyle);
-            GUILayout.Label("1. 把对方给的文件放进自己的 UserData/MaterialPreset/", _labelStyle);
-            GUILayout.Label("2. 回到本窗口点「刷新列表」", _labelStyle);
-            GUILayout.Label("3. 在 Material Editor 里选中目标材质", _labelStyle);
-            GUILayout.Label("4. 在列表里点对应的「导入」", _labelStyle);
-            GUILayout.Label("   zip 包会连贴图一起写回，不需要对方另发图", _labelStyle);
+            GUILayout.BeginHorizontal(_headerStyle);
+            GUILayout.Label(L10n.T("导 入"), _groupTitleStyle);
+            GUILayout.EndHorizontal();
+            GUILayout.Label(L10n.T("1. 把对方给的文件放进自己的 UserData/MaterialPreset/"), _labelStyle);
+            GUILayout.Label(L10n.T("2. 回到本窗口点「刷新列表」"), _labelStyle);
+            GUILayout.Label(L10n.T("3. 在 Material Editor 里选中目标材质"), _labelStyle);
+            GUILayout.Label(L10n.T("4. 在列表里点对应的「导入」"), _labelStyle);
+            GUILayout.Label(L10n.T("   zip 包会连贴图一起写回，不需要对方另发图"), _labelStyle);
             GUILayout.EndVertical();
 
             GUILayout.Space(6f);
 
             GUILayout.BeginVertical(_boxStyle);
-            GUILayout.Label("注 意", _groupTitleStyle);
-            GUILayout.Label("· json / txt 只带数值参数和 UV，贴图要靠对方自己的 zipmod", _labelStyle);
-            GUILayout.Label("· 「导出包」会把贴图一起打包成 zip，对方导入就能整套复制", _labelStyle);
-            GUILayout.Label("· 着色器不同时，会先自动切换着色器再写参数", _labelStyle);
-            GUILayout.Label("· 没有 Material Editor 面板定义的着色器导不出参数", _labelStyle);
-            GUILayout.Label("· 只能拖标题栏；鼠标压在窗口上时不会带动下面的模型 / 视角", _labelStyle);
-            GUILayout.Label("· 右上角「-」收起、「x」关闭，Ctrl + F9 开关窗口", _labelStyle);
+            GUILayout.BeginHorizontal(_headerStyle);
+            GUILayout.Label(L10n.T("注 意"), _groupTitleStyle);
+            GUILayout.EndHorizontal();
+            GUILayout.Label(L10n.T("· json / txt 只带数值参数和 UV，贴图要靠对方自己的 zipmod"), _labelStyle);
+            GUILayout.Label(L10n.T("· 「导出包」会把贴图一起打包成 zip，对方导入就能整套复制"), _labelStyle);
+            GUILayout.Label(L10n.T("· 着色器不同时，会先自动切换着色器再写参数"), _labelStyle);
+            GUILayout.Label(L10n.T("· 没有 Material Editor 面板定义的着色器导不出参数"), _labelStyle);
+            GUILayout.Label(L10n.T("· 只能拖标题栏；鼠标压在窗口上时不会带动下面的模型 / 视角"), _labelStyle);
+            GUILayout.Label(L10n.T("· 右上角「-」收起、「x」关闭，Ctrl + F9 开关窗口"), _labelStyle);
             GUILayout.EndVertical();
 
             GUILayout.FlexibleSpace();
 
             GUILayout.BeginHorizontal();
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("知道了", _buttonStyle, GUILayout.Width(120f), GUILayout.Height(28f))) _helpOpen = false;
+            if (GUILayout.Button(L10n.T("知道了"), _buttonStyle, GUILayout.Width(120f), GUILayout.Height(28f))) _helpOpen = false;
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
@@ -426,8 +451,10 @@ namespace KK_MaterialPreset
             GUILayout.BeginArea(new Rect(Pad, TitleHeight + Pad, _noteRect.width - Pad * 2f, _noteRect.height - TitleHeight - Pad * 2f - 16f));
 
             GUILayout.BeginVertical(_boxStyle);
-            GUILayout.Label("备 注", _groupTitleStyle);
-            GUILayout.Label("会写进文件，方便对方认出这是什么参数。可以留空。", _labelStyle);
+            GUILayout.BeginHorizontal(_headerStyle);
+            GUILayout.Label(L10n.T("备 注"), _groupTitleStyle);
+            GUILayout.EndHorizontal();
+            GUILayout.Label(L10n.T("会写进文件，方便对方认出这是什么参数。可以留空。"), _labelStyle);
             _noteText = GUILayout.TextArea(_noteText ?? "", _textAreaStyle, GUILayout.Height(76f));
             GUILayout.EndVertical();
 
@@ -435,7 +462,7 @@ namespace KK_MaterialPreset
 
             GUILayout.BeginHorizontal();
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("导出包（参数 + 贴图）", _buttonStyle, GUILayout.Width(190f), GUILayout.Height(28f))) ExportPackage();
+            if (GUILayout.Button(L10n.T("导出包（参数 + 贴图）"), _buttonStyle, GUILayout.Width(210f), GUILayout.Height(28f))) ExportPackage();
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
@@ -443,9 +470,9 @@ namespace KK_MaterialPreset
 
             GUILayout.BeginHorizontal();
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("导出 JSON", _buttonStyle, GUILayout.Width(104f), GUILayout.Height(28f))) Export("json");
-            if (GUILayout.Button("导出 TXT", _buttonStyle, GUILayout.Width(104f), GUILayout.Height(28f))) Export("txt");
-            if (GUILayout.Button("取消", _buttonStyle, GUILayout.Width(72f), GUILayout.Height(28f))) _noteOpen = false;
+            if (GUILayout.Button(L10n.T("导出 JSON"), _buttonStyle, GUILayout.Width(110f), GUILayout.Height(28f))) Export("json");
+            if (GUILayout.Button(L10n.T("导出 TXT"), _buttonStyle, GUILayout.Width(110f), GUILayout.Height(28f))) Export("txt");
+            if (GUILayout.Button(L10n.T("取消"), _buttonStyle, GUILayout.Width(80f), GUILayout.Height(28f))) _noteOpen = false;
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
@@ -479,14 +506,14 @@ namespace KK_MaterialPreset
                 if (extension == "json") PresetIO.WriteJson(preset, path);
                 else PresetIO.WriteTxt(preset, path);
 
-                SetStatus("已导出 " + Path.GetFileName(path) + "（" + preset.Count + " 项参数）");
+                SetStatus(string.Format(L10n.T("已导出 {0}（{1} 项参数）"), Path.GetFileName(path), preset.Count));
                 _noteOpen = false;
                 RefreshFiles();
                 Log.LogInfo("export -> " + path);
             }
             catch (Exception e)
             {
-                SetStatus("导出失败：" + e.Message);
+                SetStatus(string.Format(L10n.T("导出失败：{0}"), e.Message));
                 Log.LogError(e);
             }
         }
@@ -533,14 +560,14 @@ namespace KK_MaterialPreset
                 string path = Path.Combine(folder, PresetIO.BuildPackageName(preset));
                 ZipStore.Write(path, entries);
 
-                SetStatus("已导出 " + Path.GetFileName(path) + "（" + preset.Count + " 项参数 + " + textureCount + " 张贴图）");
+                SetStatus(string.Format(L10n.T("已导出 {0}（{1} 项参数 + {2} 张贴图）"), Path.GetFileName(path), preset.Count, textureCount));
                 _noteOpen = false;
                 RefreshFiles();
                 Log.LogInfo("export package -> " + path);
             }
             catch (Exception e)
             {
-                SetStatus("导出失败：" + e.Message);
+                SetStatus(string.Format(L10n.T("导出失败：{0}"), e.Message));
                 Log.LogError(e);
             }
         }
@@ -565,13 +592,13 @@ namespace KK_MaterialPreset
                 PresetData preset = PresetIO.Read(file.Path);
                 string message;
                 int applied = PresetIO.Apply(preset, material, out message);
-                SetStatus("已导入 " + file.Name + "：" + applied + " 项参数" +
-                          (string.IsNullOrEmpty(message) ? "" : "（" + message + "）"));
+                SetStatus(string.Format(L10n.T("已导入 {0}：{1} 项参数"), file.Name, applied) +
+                          (string.IsNullOrEmpty(message) ? "" : string.Format(L10n.T("（{0}）"), message)));
                 Log.LogInfo("import -> " + file.Path + " (" + applied + " props)");
             }
             catch (Exception e)
             {
-                SetStatus("导入失败：" + e.Message);
+                SetStatus(string.Format(L10n.T("导入失败：{0}"), e.Message));
                 Log.LogError(e);
             }
         }
@@ -632,14 +659,14 @@ namespace KK_MaterialPreset
                     }
                 }
 
-                SetStatus("已导入 " + file.Name + "：" + applied + " 项参数" +
-                          (textures > 0 ? " + " + textures + " 张贴图" : "") +
-                          (string.IsNullOrEmpty(message) ? "" : "（" + message + "）"));
+                SetStatus(string.Format(L10n.T("已导入 {0}：{1} 项参数"), file.Name, applied) +
+                          (textures > 0 ? string.Format(L10n.T(" + {0} 张贴图"), textures) : "") +
+                          (string.IsNullOrEmpty(message) ? "" : string.Format(L10n.T("（{0}）"), message)));
                 Log.LogInfo("import package -> " + file.Path + " (" + applied + " props, " + textures + " textures)");
             }
             catch (Exception e)
             {
-                SetStatus("导入失败：" + e.Message);
+                SetStatus(string.Format(L10n.T("导入失败：{0}"), e.Message));
                 Log.LogError(e);
             }
             // 解压目录不在这里删：MaterialEditor 的贴图接口要等下一次 Update 才读文件，
@@ -690,12 +717,12 @@ namespace KK_MaterialPreset
             try
             {
                 File.Delete(file.Path);
-                SetStatus("已删除 " + file.Name);
+                SetStatus(string.Format(L10n.T("已删除 {0}"), file.Name));
                 RefreshFiles();
             }
             catch (Exception e)
             {
-                SetStatus("删除失败：" + e.Message);
+                SetStatus(string.Format(L10n.T("删除失败：{0}"), e.Message));
             }
         }
 
@@ -737,13 +764,14 @@ namespace KK_MaterialPreset
             }
             catch (Exception e)
             {
-                SetStatus("打开文件夹失败：" + e.Message + "（路径：" + folder + "）");
+                SetStatus(string.Format(L10n.T("打开文件夹失败：{0}（路径：{1}）"), e.Message, folder));
                 Log.LogError(e);
             }
         }
 
         void SetStatus(string message)
         {
+            message = L10n.T(message);
             _status = message;
             _statusUntil = Time.realtimeSinceStartup + 5f;
             Log.LogInfo(message);
@@ -764,47 +792,68 @@ namespace KK_MaterialPreset
         {
             if (_windowStyle != null) return;
 
-            Color line = new Color(0.32f, 0.32f, 0.35f, 1f);
+            // 配色取自 Yuppi.Ui：深色面板 + 更浅的蓝紫强调色
+            Color line = new Color(0.23f, 0.24f, 0.27f, 1f);
+            Color accent = new Color(0.73f, 0.78f, 1f, 1f);
+            Color text = new Color(0.89f, 0.89f, 0.91f, 1f);
+            Color muted = new Color(0.55f, 0.57f, 0.60f, 1f);
 
-            _texWindow = MakeBox(new Color(0.14f, 0.14f, 0.15f, 1f), line);
-            _texBox = MakeBox(new Color(0.06f, 0.06f, 0.07f, 1f), line);
-            _texButton = MakeBox(new Color(0.21f, 0.21f, 0.23f, 1f), line);
-            _texButtonHover = MakeBox(new Color(0.29f, 0.29f, 0.32f, 1f), line);
-            _texButtonActive = MakeBox(new Color(0.37f, 0.37f, 0.41f, 1f), line);
-            _texField = MakeBox(new Color(0.06f, 0.06f, 0.07f, 1f), line);
+            _texWindow = MakeRoundTexture(22, 10, new Color(0.08f, 0.08f, 0.08f, 1f), line);
+            _texBox = MakeRoundTexture(18, 8, new Color(0.13f, 0.13f, 0.15f, 1f), line);
+            _texHeader = MakeHeaderTexture(new Color(0.17f, 0.18f, 0.20f, 1f), accent, line);
+            _texRow = MakeRoundTexture(14, 6, new Color(0.16f, 0.16f, 0.18f, 1f), new Color(0.27f, 0.28f, 0.31f, 1f));
+            _texButton = MakeRoundTexture(14, 6, new Color(0.17f, 0.18f, 0.20f, 1f), line);
+            _texButtonHover = MakeRoundTexture(14, 6, new Color(0.26f, 0.30f, 0.46f, 1f), accent);
+            _texButtonActive = MakeRoundTexture(14, 6, accent, accent);
+            _texField = MakeRoundTexture(14, 6, new Color(0.07f, 0.07f, 0.08f, 1f), line);
+            _texTitleBg = MakeRoundTexture(14, 6, new Color(0.17f, 0.18f, 0.20f, 1f), line);
 
             _windowStyle = new GUIStyle(GUI.skin.box);
             _windowStyle.normal.background = _texWindow;
-            _windowStyle.border = new RectOffset(1, 1, 1, 1);
+            _windowStyle.border = new RectOffset(10, 10, 10, 10);
             _windowStyle.padding = new RectOffset(0, 0, 0, 0);
             _windowStyle.margin = new RectOffset(0, 0, 0, 0);
 
-            _texTitleBg = MakeBox(new Color(0.19f, 0.19f, 0.21f, 1f), line);
             _titleStyle = new GUIStyle(GUI.skin.label);
             _titleStyle.normal.background = _texTitleBg;
-            _titleStyle.normal.textColor = new Color(0.92f, 0.92f, 0.94f, 1f);
+            _titleStyle.normal.textColor = text;
             _titleStyle.alignment = TextAnchor.MiddleCenter;
             _titleStyle.fontStyle = FontStyle.Bold;
-            _titleStyle.border = new RectOffset(1, 1, 1, 1);
+            _titleStyle.fontSize = 12;
+            _titleStyle.border = new RectOffset(6, 6, 6, 6);
+            _titleStyle.padding = new RectOffset(4, 4, 0, 0);
             _titleStyle.clipping = TextClipping.Clip;
 
             _boxStyle = new GUIStyle(GUI.skin.box);
             _boxStyle.normal.background = _texBox;
-            _boxStyle.border = new RectOffset(1, 1, 1, 1);
-            _boxStyle.padding = new RectOffset(6, 6, 6, 8);
+            _boxStyle.border = new RectOffset(8, 8, 8, 8);
+            _boxStyle.padding = new RectOffset(8, 8, 8, 8);
             _boxStyle.margin = new RectOffset(0, 0, 0, 0);
 
+            _headerStyle = new GUIStyle(GUI.skin.box);
+            _headerStyle.normal.background = _texHeader;
+            _headerStyle.border = new RectOffset(3, 1, 1, 1);
+            _headerStyle.padding = new RectOffset(8, 4, 3, 3);
+            _headerStyle.margin = new RectOffset(0, 0, 0, 0);
+
+            _rowStyle = new GUIStyle(GUI.skin.box);
+            _rowStyle.normal.background = _texRow;
+            _rowStyle.border = new RectOffset(6, 6, 6, 6);
+            _rowStyle.padding = new RectOffset(6, 6, 5, 5);
+            _rowStyle.margin = new RectOffset(0, 0, 0, 0);
+
             _groupTitleStyle = new GUIStyle(GUI.skin.label);
-            _groupTitleStyle.normal.textColor = new Color(0.92f, 0.92f, 0.94f, 1f);
-            _groupTitleStyle.alignment = TextAnchor.MiddleCenter;
+            _groupTitleStyle.normal.textColor = text;
+            _groupTitleStyle.alignment = TextAnchor.MiddleLeft;
             _groupTitleStyle.fontStyle = FontStyle.Bold;
-            _groupTitleStyle.fontSize = 13;
+            _groupTitleStyle.fontSize = 12;
             _groupTitleStyle.clipping = TextClipping.Clip;
 
             _labelStyle = new GUIStyle(GUI.skin.label);
-            _labelStyle.normal.textColor = new Color(0.82f, 0.82f, 0.85f, 1f);
+            _labelStyle.normal.textColor = text;
             _labelStyle.fontSize = 12;
             _labelStyle.wordWrap = true;
+            _labelStyle.padding = new RectOffset(2, 2, 1, 1);
 
             _labelClipStyle = new GUIStyle(_labelStyle);
             _labelClipStyle.wordWrap = false;
@@ -812,8 +861,8 @@ namespace KK_MaterialPreset
             _labelClipStyle.alignment = TextAnchor.MiddleLeft;
 
             _hintStyle = new GUIStyle(GUI.skin.label);
-            _hintStyle.normal.textColor = new Color(0.70f, 0.70f, 0.74f, 1f);
-            _hintStyle.fontSize = 12;
+            _hintStyle.normal.textColor = muted;
+            _hintStyle.fontSize = 11;
             _hintStyle.alignment = TextAnchor.MiddleLeft;
             _hintStyle.clipping = TextClipping.Clip;
             _hintStyle.wordWrap = false;
@@ -822,27 +871,20 @@ namespace KK_MaterialPreset
             _buttonStyle.normal.background = _texButton;
             _buttonStyle.hover.background = _texButtonHover;
             _buttonStyle.active.background = _texButtonActive;
-            _buttonStyle.normal.textColor = new Color(0.88f, 0.88f, 0.90f, 1f);
+            _buttonStyle.normal.textColor = text;
             _buttonStyle.hover.textColor = Color.white;
-            _buttonStyle.active.textColor = Color.white;
+            _buttonStyle.active.textColor = new Color(0.10f, 0.12f, 0.20f, 1f);
             _buttonStyle.alignment = TextAnchor.MiddleCenter;
             _buttonStyle.fontSize = 12;
-            _buttonStyle.border = new RectOffset(1, 1, 1, 1);
+            _buttonStyle.border = new RectOffset(6, 6, 6, 6);
+            _buttonStyle.padding = new RectOffset(6, 6, 3, 3);
 
-            _smallStyle = new GUIStyle(GUI.skin.button);
-            _smallStyle.normal.background = _texButton;
-            _smallStyle.hover.background = _texButtonHover;
-            _smallStyle.active.background = _texButtonActive;
-            _smallStyle.normal.textColor = new Color(0.88f, 0.88f, 0.90f, 1f);
-            _smallStyle.hover.textColor = Color.white;
-            _smallStyle.active.textColor = Color.white;
-            _smallStyle.alignment = TextAnchor.MiddleCenter;
-            _smallStyle.fontSize = 12;
+            _smallStyle = new GUIStyle(_buttonStyle);
+            _smallStyle.fontSize = 11;
             _smallStyle.padding = new RectOffset(0, 0, 0, 0);
-            _smallStyle.border = new RectOffset(1, 1, 1, 1);
             _smallStyle.margin = new RectOffset(0, 0, 0, 0);
 
-            // 列表区不画默认的黑色半透明底，直接嵌在 box 里
+            // 列表区不画默认的黑色半透明底，直接嵌在面板里
             _scrollStyle = new GUIStyle(GUI.skin.scrollView);
             _scrollStyle.normal.background = null;
             _scrollStyle.hover.background = null;
@@ -854,10 +896,10 @@ namespace KK_MaterialPreset
             _textAreaStyle = new GUIStyle(GUI.skin.textArea);
             _textAreaStyle.normal.background = _texField;
             _textAreaStyle.focused.background = _texField;
-            _textAreaStyle.normal.textColor = new Color(0.90f, 0.90f, 0.92f, 1f);
+            _textAreaStyle.normal.textColor = text;
             _textAreaStyle.focused.textColor = Color.white;
             _textAreaStyle.padding = new RectOffset(6, 6, 4, 4);
-            _textAreaStyle.border = new RectOffset(1, 1, 1, 1);
+            _textAreaStyle.border = new RectOffset(6, 6, 6, 6);
             _textAreaStyle.fontSize = 12;
             _textAreaStyle.wordWrap = true;
 
@@ -882,14 +924,38 @@ namespace KK_MaterialPreset
             return text.Length <= max ? text : text.Substring(0, max) + "…";
         }
 
-        static Texture2D MakeBox(Color fill, Color border)
+        static Texture2D MakeRoundTexture(int size, int radius, Color fill, Color border)
         {
-            Texture2D texture = new Texture2D(3, 3, TextureFormat.RGBA32, false);
+            Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
             texture.hideFlags = HideFlags.HideAndDontSave;
-            for (int y = 0; y < 3; y++)
+            for (int y = 0; y < size; y++)
             {
-                for (int x = 0; x < 3; x++)
-                    texture.SetPixel(x, y, (x == 0 || y == 0 || x == 2 || y == 2) ? border : fill);
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = Mathf.Max(radius - x, x - (size - 1 - radius), 0f);
+                    float dy = Mathf.Max(radius - y, y - (size - 1 - radius), 0f);
+                    bool inside = dx * dx + dy * dy <= radius * radius;
+                    bool edge = x == 0 || y == 0 || x == size - 1 || y == size - 1;
+                    texture.SetPixel(x, y, inside ? (edge ? border : fill) : Color.clear);
+                }
+            }
+            texture.filterMode = FilterMode.Bilinear;
+            texture.wrapMode = TextureWrapMode.Clamp;
+            texture.Apply();
+            return texture;
+        }
+
+        static Texture2D MakeHeaderTexture(Color fill, Color accent, Color border)
+        {
+            Texture2D texture = new Texture2D(6, 6, TextureFormat.RGBA32, false);
+            texture.hideFlags = HideFlags.HideAndDontSave;
+            for (int y = 0; y < 6; y++)
+            {
+                for (int x = 0; x < 6; x++)
+                {
+                    Color c = x < 3 ? accent : ((x == 5 || y == 0 || y == 5) ? border : fill);
+                    texture.SetPixel(x, y, c);
+                }
             }
             texture.filterMode = FilterMode.Point;
             texture.wrapMode = TextureWrapMode.Clamp;

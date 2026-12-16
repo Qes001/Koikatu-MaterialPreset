@@ -16,7 +16,8 @@
 - 文件列表一键**导入**到当前材质、**删除**、**打开文件夹**
 - 窗口里的「帮助 / 用法」按钮写着完整步骤（导出按钮不可用时也会直接说明原因）
 - 只拖标题栏移动窗口，鼠标压在窗口上时不会带动下面的模型 / 视角
-- 窗口 436×640、深色细边框皮肤与 HotReload 一致；上方是预设列表（占满），下面依次是当前材质、操作按钮、导出目录
+- 窗口 460×660，深色圆角面板参考 Yuppi.Ui 配色（浅蓝紫强调色）；上方是预设列表，下面依次是当前材质、操作按钮、导出目录
+- 窗口左上角的「中 / EN」按钮切换简体中文 / English，选择会写进配置；界面文本已屏蔽 XUnity.AutoTranslator，不会被它自动翻回中文
 - 窗口底色是自绘的不透明深色（默认 IMGUI 皮肤是半透明的，会透出后面的人）；右上角 `-` 最小化成一条标题栏、`x` 关闭
 - 导入时若文件里的着色器和当前材质不同，会先切换着色器再写参数
 
@@ -97,6 +98,11 @@ readme.txt           # 包里写了 shader / material / 备注
 - **导出包里没有贴图**：看日志里有没有 `shader xxx 没有面板定义，导出包里不会带贴图`，或者 `导出贴图失败 ...`。前者说明这个着色器在 Material Editor 里没有贴图属性定义（zipmod 的 `manifest.xml` 缺项），后者是贴图本身读不出来。
 - **换了 Material Editor 5.0（RX22 等整合包）**：5.0 把选中材质从 `MaterialEditorUI.SelectedMaterial` 静态字段挪到了 `MaterialEditorUI.Session.SelectedMaterials`，写回接口也从 UI 搬到 `MaterialEditService`。0.2.5 起三套内部结构都能识别，同一份 DLL 可以通吃 3.5 / 3.7 / 5.0。
 - **KKS 版（`KKS_MaterialEditor.dll` 3.7）**：程序集名和 KK 不同，选中材质在静态 `SelectedMaterials` 列表里，真正实现写回的是 `MEMaker` / `MEStudio`（BepInEx 插件，按进程加载），UI 实例从 BepInEx `Chainloader.PluginInfos` 取。DLL 不需要单独编一份，直接放进 KKS 的 `BepInEx/plugins/` 即可。
+- **切到英文后按钮又被翻回中文**：如果装了 XUnity.AutoTranslator，它的 IMGUI 翻译会把 `Import` / `Refresh` / `Help` 等通用词按词表翻回中文。0.4.0 起界面文本统一加了 `U+180E` 忽略前缀，与 AutoTranslator 默认的 `IgnoreTextStartingWith=\u180e;` 配合；如果改过该配置，请保留这一项。
+
+## 更新记录
+
+- **v0.4.0**：界面重做为 Yuppi.Ui 风格深色圆角布局、浅蓝紫强调色；新增左上角「中 / EN」语言切换并本地化全部界面文本；屏蔽 XUnity.AutoTranslator 对插件界面文字的二次翻译；修正英文按钮宽度截断问题。
 
 ## 已知限制
 
